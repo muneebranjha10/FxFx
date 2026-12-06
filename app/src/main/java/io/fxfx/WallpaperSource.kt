@@ -12,7 +12,7 @@ import android.os.SystemClock
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-// Static wallpaper only. Never capture the display, bypass protected content,
+// Static wallpaper and Samsung's wallpaper-only thumbnail API. Never capture the display, bypass protected content,
 // or use an old image as a substitute after a confirmed wallpaper change.
 internal object WallpaperSource {
     private data class Frame(val bitmap:Bitmap,val which:Int,val id:Int)
@@ -34,7 +34,7 @@ internal object WallpaperSource {
     private fun notifyChanged(){runCatching{callback?.invoke()}}
     fun invalidate(){
         synchronized(state){generation++;frame=null;rendered=null;lastRendererInput=null;attemptedAt=-60000L;lastId=-2;lastWhich=0;unsupportedLive=false}
-        FxModule.log("v0.12 wallpaper invalidated; fresh source requested")
+        FxModule.log("v0.13 wallpaper invalidated; fresh source requested")
         notifyChanged()
     }
     fun noteRendered(context:Context,which:Int,source:Bitmap){
@@ -80,29 +80,60 @@ internal object WallpaperSource {
                         }
                     }
                     if(changed)notifyChanged()
-                    val live=runCatching{wm.javaClass.getMethod("getWallpaperInfo",Int::class.javaPrimitiveType).invoke(wm,which)}.getOrNull()
-                    // Samsung uses phone-display bit 4, including paired live
-                    // wallpaper type 7. Check the actual lock target even
-                    // when the ID is shared with the home screen.
-                    val samsungType=runCatching{
-                        (wm.javaClass.getMethod("semGetWallpaperType",Int::class.javaPrimitiveType).invoke(wm,WallpaperManager.FLAG_LOCK or 4) as? Number)?.toInt()
+                    val user=runCatching{Process.myUserHandle().javaClass.getMethod("getIdentifier").invoke(Process.myUserHandle()) as Int}.getOrDefault(0)
+                    val live=runCatching{wm.javaClass.getMethod("getWallpaperInfo",Int::class.javaPrimitiveType).invoke(wm,which) as? android.app.WallpaperInfo}.getOrNull()
+                        ?: if(which==WallpaperManager.FLAG_SYSTEM)runCatching{wm.wallpaperInfo}.getOrNull() else null
+                    fun type(flag:Int):Int?=runCatching{
+                        (wm.javaClass.getMethod("semGetWallpaperType",Int::class.javaPrimitiveType).invoke(wm,flag) as? Number)?.toInt()
                     }.getOrNull()
-                    if(live!=null || samsungType==7 || (which==WallpaperManager.FLAG_SYSTEM && wm.wallpaperInfo!=null)){
-                        var newlyUnsupported=false
-                        synchronized(state){
-                            if(epoch!=generation)return@execute
-                            newlyUnsupported=!unsupportedLive
-                            unsupportedLive=true;frame=null;rendered=null
+                    val lockType=type(WallpaperManager.FLAG_LOCK or 4)
+                    val sharedType=if(which==WallpaperManager.FLAG_SYSTEM)type(7) else null
+                    val layered=lockType==7 || sharedType==7 ||
+                        live?.serviceName=="com.samsung.android.wallpaper.live.layered.LayeredWallpaperService"
+                    if(layered){
+                        // This API is referenced by the supplied Samsung SystemUI
+                        // DEX, and the device report shows a wallpaper thumbnail
+                        // request for which=6, userId=0, rotation=0 returning a FD.
+                        // It is a wallpaper-only preview, not a live screen capture.
+                        synchronized(state){if(epoch!=generation)return@execute;rendered=null}
+                        if(frame?.let{it.id==id && it.which==which && !it.bitmap.isRecycled}==true)return@execute
+                        val display=app.getSystemService(android.hardware.display.DisplayManager::class.java)?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+                        val rotation=display?.rotation?:0
+                        var thumbnail:Bitmap?=null
+                        var sourceFlag=0
+                        val targets=if(which==WallpaperManager.FLAG_SYSTEM)intArrayOf(6,7)else intArrayOf(6)
+                        for(flag in targets){
+                            thumbnail=runCatching{
+                                val method=wm.javaClass.getMethod("semGetThumbnailFileDescriptor",Int::class.javaPrimitiveType,Int::class.javaPrimitiveType,Int::class.javaPrimitiveType)
+                                (method.invoke(wm,flag,user,rotation) as? android.os.ParcelFileDescriptor)?.use{
+                                    BitmapFactory.decodeFileDescriptor(it.fileDescriptor)
+                                }
+                            }.onFailure{
+                                if(!unsupportedLive)FxModule.log("v0.13 Samsung wallpaper thumbnail request failed: which=$flag",it)
+                            }.getOrNull()?.takeUnless{it.isRecycled || it.width<128 || it.height<128}
+                            if(thumbnail!=null){sourceFlag=flag;break}
                         }
-                        if(newlyUnsupported){
-                            FxModule.log("v0.12 live/layered wallpaper unsupported: id=$id which=$which samsungType=$samsungType; native fingerprint retained")
+                        if(identity()!=(which to id)){invalidate();return@execute}
+                        val safe=thumbnail?.copy(Bitmap.Config.ARGB_8888,false)
+                        if(safe!=null){
+                            synchronized(state){if(epoch!=generation)return@execute;frame=Frame(safe,which,id);unsupportedLive=false}
+                            FxModule.log("v0.13 layered wallpaper preview ready: which=$sourceFlag id=$id rotation=$rotation ${safe.width}x${safe.height}")
                             notifyChanged()
+                        }else{
+                            var first=false
+                            synchronized(state){if(epoch!=generation)return@execute;first=!unsupportedLive;unsupportedLive=true;frame=null;rendered=null}
+                            if(first){FxModule.log("v0.13 layered wallpaper preview unavailable; native draw preserved; retrying");notifyChanged()}
                         }
+                        return@execute
+                    }
+                    if(live!=null){
+                        var first=false
+                        synchronized(state){if(epoch!=generation)return@execute;first=!unsupportedLive;unsupportedLive=true;frame=null;rendered=null}
+                        if(first){FxModule.log("v0.13 other live wallpaper unsupported; native fingerprint retained");notifyChanged()}
                         return@execute
                     }
                     synchronized(state){if(epoch!=generation)return@execute;unsupportedLive=false}
                     if(frame?.let{it.id==id && it.which==which && !it.bitmap.isRecycled}==true)return@execute
-                    val user=runCatching{Process.myUserHandle().javaClass.getMethod("getIdentifier").invoke(Process.myUserHandle()) as Int}.getOrDefault(0)
                     // Samsung's phone-display flag may be required on some
                     // firmware. Always request the same lock/system target.
                     val flags=intArrayOf(which,which or 4)
@@ -130,9 +161,9 @@ internal object WallpaperSource {
                         // Isolate from the framework's mutable/recycled cache.
                         val safe=image.copy(Bitmap.Config.ARGB_8888,false)?:return@execute
                         synchronized(state){if(epoch!=generation)return@execute;frame=Frame(safe,which,id)}
-                        FxModule.log("v0.12 wallpaper ready: id=$id which=$which source=$source ${safe.width}x${safe.height}")
+                        FxModule.log("v0.13 wallpaper ready: id=$id which=$which source=$source ${safe.width}x${safe.height}")
                         notifyChanged()
-                    }else if(changed)FxModule.log("v0.12 no readable wallpaper yet: id=$id which=$which; retrying with stock icon")
+                    }else if(changed)FxModule.log("v0.13 no readable wallpaper yet: id=$id which=$which; retrying with stock icon")
                 }catch(t:Throwable){FxModule.log("Automatic wallpaper unavailable",t)}
                 finally{loading.set(false)}
             }
