@@ -60,6 +60,8 @@ internal object WallpaperSource {
                     val native=file?:runCatching{
                         val m=wm.javaClass.getMethod("getBitmapAsUser",Int::class.javaPrimitiveType,Boolean::class.javaPrimitiveType,Int::class.javaPrimitiveType,Boolean::class.javaPrimitiveType)
                         m.invoke(wm,user,false,which,false) as? Bitmap
+                    }.getOrNull()?:runCatching{
+                        wm.javaClass.getMethod("getBitmap",Int::class.javaPrimitiveType).invoke(wm,which) as? Bitmap
                     }.getOrNull()
                     if(epoch!=generation)return@execute
                     if(native!=null && !native.isRecycled){

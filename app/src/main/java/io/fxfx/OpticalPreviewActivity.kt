@@ -41,12 +41,12 @@ class OpticalPreviewActivity:Activity(){
         override fun onDraw(canvas:Canvas){
             val b=texture?:return
             canvas.drawBitmap(b,0f,0f,null)
-            val r=width*0.29f;val x=width/2f;val y=height*0.49f
+            val r=width*0.105f;val x=width/2f;val y=height*0.49f
             effect.setFloatUniform("center",x,y);effect.setFloatUniform("radius",r)
             effect.setFloatUniform("time",((SystemClock.uptimeMillis()-start)%600000L)/1000f)
             effect.setFloatUniform("press",0f);effect.setFloatUniform("progress",0f);effect.setFloatUniform("mode",0f);effect.setFloatUniform("extent",1f)
             paint.shader=effect
-            if(canvas.isHardwareAccelerated)canvas.drawRect(x-r,y-r,x+r,y+r,paint)
+            if(canvas.isHardwareAccelerated)canvas.drawRect(x-r*1.05f,y-r*1.05f,x+r*1.05f,y+r*1.05f,paint)
             canvas.drawText("FxFx • optical motion test",16f,text.textSize*2f,text)
             canvas.drawText("Grid lines should visibly curl inside the glass.",16f,text.textSize*4f,text)
             postInvalidateOnAnimation()

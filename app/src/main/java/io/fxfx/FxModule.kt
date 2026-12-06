@@ -32,7 +32,7 @@ class FxModule : XposedModule() {
     override fun onPackageReady(param: PackageReadyParam) {
         if (!param.isFirstPackage || param.packageName !in SCOPES || (process!=null && process!=param.packageName)) return
         if (installed) return
-        installed=true; logger=this
+        installed=true; logger=this; log("FxFx v0.5 process=$process package=${param.packageName}")
         try {
             prefs=getRemotePreferences("fxfx")
             reload(); prefs?.registerOnSharedPreferenceChangeListener(listener)
@@ -60,7 +60,8 @@ class FxModule : XposedModule() {
             if (!keyguard.isInstance(window)) return
             val v=field(window,"mAnimationView") as? ImageView ?: return
             main.post {
-                if (!targets.containsKey(v)) { targets[v]=Lens(); log("Samsung keyguard animation view discovered: ${v.width}x${v.height}") }
+                if (!targets.containsKey(v)) { targets[v]=Lens(v); log("Samsung keyguard animation view discovered: ${v.width}x${v.height}") }
+                targets[v]?.install()
                 v.invalidate()
             }
         }
@@ -74,16 +75,16 @@ class FxModule : XposedModule() {
             val v=chain.thisObject as? ImageView
             val c=chain.args.firstOrNull() as? Canvas
             val lens=if(v!=null) targets[v] else null
-            val rendered=if(v!=null && c!=null && lens!=null) runCatching { lens.draw(v,c) }.getOrElse { log("Lens draw failed; stock restored",it); lens.failed=true; false } else false
+            val rendered=if(v!=null && c!=null && lens!=null) runCatching { lens.replaceStock(c) }.getOrElse { log("Lens draw failed; stock restored",it); lens.disable(); false } else false
             if(rendered) null else chain.proceed()
         }
     }
     private fun press(client: Any?, down: Boolean) {
         val v=field(field(client,"mKeyguardWindow"),"mAnimationView") as? ImageView ?: return
-        main.post { targets[v]?.pressed=down; v.invalidate() }
+        main.post { targets[v]?.pressed=down; targets[v]?.refresh(); v.invalidate() }
     }
     private fun registerWallpaperChanges(ctx:Context){
-        runCatching { ctx.registerReceiver(object:android.content.BroadcastReceiver(){ override fun onReceive(c:Context?,i:android.content.Intent?){WallpaperSource.invalidate(); if(enabled)WallpaperSource.get(ctx,revision);targets.keys.toList().forEach{it.invalidate()} } },android.content.IntentFilter(android.content.Intent.ACTION_WALLPAPER_CHANGED),Context.RECEIVER_EXPORTED) }.onFailure{log("Wallpaper listener unavailable",it)}
+        runCatching { ctx.registerReceiver(object:android.content.BroadcastReceiver(){ override fun onReceive(c:Context?,i:android.content.Intent?){WallpaperSource.invalidate(); if(enabled)WallpaperSource.get(ctx,revision);targets.keys.toList().forEach{targets[it]?.refresh();it.invalidate()} } },android.content.IntentFilter(android.content.Intent.ACTION_WALLPAPER_CHANGED),Context.RECEIVER_EXPORTED) }.onFailure{log("Wallpaper listener unavailable",it)}
     }
     private fun installSystemUi(loader: ClassLoader) {
         runCatching {
@@ -91,7 +92,7 @@ class FxModule : XposedModule() {
             engine.declaredMethods.filter{it.name=="drawFrameOnCanvas"}.forEach{method->hook(method){chain->
                 val result=chain.proceed()
                 if(enabled)runCatching{
-                    val w=(chain.args.firstOrNull() as? Int) ?: (call(chain.thisObject,"getWallpaperFlags") as? Int) ?: (field(chain.thisObject,"mWhich") as? Number)?.toInt() ?: 0
+                    val w=(call(chain.thisObject,"getWallpaperFlags") as? Int) ?: (field(chain.thisObject,"mWhich") as? Number)?.toInt() ?: 0
                     val b=chain.args.firstOrNull{it is android.graphics.Bitmap} as? android.graphics.Bitmap
                     val ctx=call(chain.thisObject,"getDisplayContext") as? Context ?: app()
                     if(b!=null && ctx!=null && runCatching{ctx.display?.displayId==Display.DEFAULT_DISPLAY}.getOrDefault(false))WallpaperSource.noteRendered(ctx,w,b)
@@ -127,7 +128,7 @@ class FxModule : XposedModule() {
         @Volatile internal var enabled=false
         @Volatile internal var ripple=true
         @Volatile internal var revision=0L
-        private val listener=SharedPreferences.OnSharedPreferenceChangeListener { _,_->reload(); main.post { targets.keys.toList().forEach { it.invalidate() }; app()?.let { if(enabled) WallpaperSource.get(it,revision) } } }
+        private val listener=SharedPreferences.OnSharedPreferenceChangeListener { _,_->reload(); main.post { targets.keys.toList().forEach { targets[it]?.refresh(); it.invalidate() }; app()?.let { if(enabled) WallpaperSource.get(it,revision) } } }
         private fun reload() { runCatching { enabled=prefs?.getBoolean("enabled",false) ?: false; ripple=prefs?.getBoolean("ripple",true) ?: true; revision=prefs?.getLong("wallpaper_revision",0L) ?: 0L }.onFailure { enabled=false } }
         internal fun log(s: String,t: Throwable?=null) { if(t==null) Log.i("FxFx",s) else Log.e("FxFx",s,t); try { if(t==null) logger?.log(Log.INFO,"FxFx",s) else logger?.log(Log.ERROR,"FxFx",s,t) } catch(_:Throwable){} }
         internal fun field(obj:Any?,name:String):Any? { var c=obj?.javaClass; while(c!=null){ val type=c; try{return type.getDeclaredField(name).apply{isAccessible=true}.get(obj)}catch(_:NoSuchFieldException){c=type.superclass}catch(_:Throwable){return null} }; return null }
@@ -136,32 +137,120 @@ class FxModule : XposedModule() {
     }
 }
 
-private class Lens {
-    var failed=false
+// Draw in the existing biometric window's parent overlay, independent of
+// Lottie's drawable size. No new window, input interception or auth changes.
+private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.OnAttachStateChangeListener {
+    private val ref=java.lang.ref.WeakReference(view)
+    private var hostRef:java.lang.ref.WeakReference<View>?=null
+    private var attached=false
+    private var failed=false
     var pressed=false
     private var amount=0f
     private var previous=0L
-    private var loggedSource=false
+    private var lastGood=0L
+    private var sourceLogged=false
+    private var waitingLogged=false
     private var shader:RuntimeShader?=null
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val pos=IntArray(2)
-    fun draw(view:ImageView, canvas:Canvas):Boolean {
-        if(failed || !FxModule.enabled || !canvas.isHardwareAccelerated || !view.isShown || view.width<8 || view.height<8 || view.display?.state!=Display.STATE_ON || view.context.getSystemService(PowerManager::class.java)?.isInteractive!=true) return false
-        val bitmap=WallpaperSource.get(view.context,FxModule.revision)
-        if(bitmap==null){ view.postInvalidateDelayed(250); return false }
-        val bounds=view.context.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds ?: return false
-        view.getLocationOnScreen(pos)
-        val s=shader ?: RuntimeShader(FxShader.SOURCE).also{ shader=it; paint.shader=it }
-        val now=SystemClock.uptimeMillis(); val dt=if(previous==0L) 16f else (now-previous).coerceIn(1L,100L).toFloat(); previous=now
-        amount+=( (if(pressed)1f else 0f)-amount)*(dt/90f).coerceAtMost(1f)
-        val r=minOf(view.width,view.height)*0.46f
-        if(!loggedSource){loggedSource=true;FxModule.log("Optical lens active: screen=${bounds.width()}x${bounds.height()}, sensor view=${view.width}x${view.height}, position=${pos[0]},${pos[1]}, wallpaper=${bitmap.width}x${bitmap.height}")}
-        s.setInputShader("wallpaper",WallpaperSource.texture(bitmap,bounds.width(),bounds.height(),pos[0],pos[1]))
-        s.setFloatUniform("center",view.width/2f,view.height/2f); s.setFloatUniform("radius",r); s.setFloatUniform("time",(now%600000L)/1000f); s.setFloatUniform("press",amount); s.setFloatUniform("progress",0f); s.setFloatUniform("mode",0f); s.setFloatUniform("extent",1f)
-        canvas.drawRect(0f,0f,view.width.toFloat(),view.height.toFloat(),paint)
-        view.postInvalidateOnAnimation()
+    private val hostPos=IntArray(2)
+    private var cachedBitmap:android.graphics.Bitmap?=null
+    private var cachedTransform=""
+    private var scheduled=false
+    private val next=Runnable { scheduled=false; refresh() }
+    init { view.addOnAttachStateChangeListener(this) }
+    fun install(){
+        val v=ref.get()?:return
+        if(!v.isAttachedToWindow)return
+        val host=(v.parent as? View)?:v
+        if(attached && hostRef?.get()===host){refresh();return}
+        remove()
+        hostRef=java.lang.ref.WeakReference(host)
+        host.overlay.add(this)
+        attached=true
+        FxModule.log("v0.5 overlay installed: ${host.javaClass.simpleName}, icon ${v.javaClass.simpleName}")
+        refresh()
+    }
+    private fun remove(){
+        val host=hostRef?.get()
+        host?.removeCallbacks(next)
+        if(attached)host?.overlay?.remove(this)
+        attached=false;scheduled=false;lastGood=0L;hostRef=null
+    }
+    override fun onViewAttachedToWindow(v:View){install()}
+    override fun onViewDetachedFromWindow(v:View){remove()}
+    fun disable(){failed=true;lastGood=0L;remove();ref.get()?.invalidate()}
+    private fun eligible(v:View)= !failed && FxModule.enabled && v.isAttachedToWindow && v.isShown && v.alpha>0.01f && v.width>=8 && v.height>=8 && v.display?.state==Display.STATE_ON && v.context.getSystemService(PowerManager::class.java)?.isInteractive==true
+    fun refresh(){
+        val v=ref.get()?:return
+        val h=hostRef?.get()?:return
+        if(!attached)return
+        setBounds(0,0,h.width,h.height)
+        invalidateSelf()
+        h.invalidate()
+        if(!eligible(v)){lastGood=0L;v.invalidate()}
+    }
+    private fun schedule(delay:Long){
+        val h=hostRef?.get()?:return
+        if(scheduled||!attached)return
+        scheduled=true
+        if(delay<=0)h.postOnAnimation(next)else h.postDelayed(next,delay)
+    }
+    fun replaceStock(canvas:Canvas):Boolean{
+        val v=ref.get()?:return false
+        if(!attached && !failed)install()
+        if(!eligible(v)||!canvas.isHardwareAccelerated)return false
+        // Suppress stock drawing only after the independent optical layer has
+        // successfully rendered a recent frame. Failure restores stock.
+        if(lastGood==0L || SystemClock.uptimeMillis()-lastGood>200L){
+            refresh()
+            return false
+        }
         return true
     }
+    override fun draw(canvas:Canvas){
+        val v=ref.get()?:return
+        val h=hostRef?.get()?:return
+        if(!eligible(v)||!canvas.isHardwareAccelerated){lastGood=0L;return}
+        try{
+            val bitmap=WallpaperSource.get(v.context,FxModule.revision)
+            if(bitmap==null || bitmap.isRecycled){
+                lastGood=0L
+                if(!waitingLogged){waitingLogged=true;FxModule.log("v0.5 waiting for automatic wallpaper; stock icon retained")}
+                v.invalidate();schedule(250);return
+            }
+            val screen=v.context.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds ?: return
+            v.getLocationOnScreen(pos);h.getLocationOnScreen(hostPos)
+            val x=pos[0]-hostPos[0]+v.width/2f
+            val y=pos[1]-hostPos[1]+v.height/2f
+            val available=minOf(x,y,h.width-x,h.height-y)
+            val r=minOf(screen.width()*0.105f,available/1.055f)
+            if(r<4f){lastGood=0L;v.invalidate();return}
+            val s=shader?:RuntimeShader(FxShader.SOURCE).also{shader=it;paint.shader=it}
+            val transform="${screen.width()},${screen.height()},${hostPos[0]},${hostPos[1]}"
+            if(cachedBitmap!==bitmap||cachedTransform!=transform){
+                s.setInputShader("wallpaper",WallpaperSource.texture(bitmap,screen.width(),screen.height(),hostPos[0],hostPos[1]))
+                cachedBitmap=bitmap;cachedTransform=transform
+            }
+            val now=SystemClock.uptimeMillis()
+            val dt=if(previous==0L)16f else (now-previous).coerceIn(1L,100L).toFloat()
+            previous=now
+            amount+=((if(pressed)1f else 0f)-amount)*(dt/90f).coerceAtMost(1f)
+            s.setFloatUniform("center",x,y);s.setFloatUniform("radius",r)
+            s.setFloatUniform("time",(now%600000L)/1000f);s.setFloatUniform("press",amount)
+            s.setFloatUniform("progress",0f);s.setFloatUniform("mode",0f);s.setFloatUniform("extent",1f)
+            canvas.drawRect(x-r*1.05f,y-r*1.05f,x+r*1.05f,y+r*1.05f,paint)
+            val first=lastGood==0L
+            lastGood=now
+            if(first)v.invalidate()
+            if(!sourceLogged){sourceLogged=true;FxModule.log("v0.5 optical overlay active: screen=${screen.width()}x${screen.height()}, host=${h.width}x${h.height}, icon=${v.width}x${v.height}, radius=$r, wallpaper=${bitmap.width}x${bitmap.height}")}
+            schedule(0)
+        }catch(t:Throwable){FxModule.log("v0.5 optical overlay failed; stock restored",t);lastGood=0L;failed=true;v.invalidate();h.post{remove()}}
+    }
+    override fun setAlpha(alpha:Int){paint.alpha=alpha}
+    override fun setColorFilter(filter:android.graphics.ColorFilter?){paint.colorFilter=filter}
+    @Suppress("DEPRECATION")
+    override fun getOpacity()=PixelFormat.TRANSLUCENT
 }
 
 private object Ripple {
