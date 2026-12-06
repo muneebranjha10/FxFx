@@ -1,0 +1,2 @@
+FxFx is a new experimental derivative informed by the user-supplied GlassLayer 1.4.0 source (Mahmud0808/GlassLayer, GPL-3.0), including the modern libxposed integration pattern, fingerprint sensor coordinate approach and liquid-glass RGB sampling concept. Original source version bd2e7ceeace2ecf05703bf847901eecbf8b96ff5. FxFx changes: Samsung fingerprint-specific visual hooks, dedicated settings, animated radial shader and fingerprint-only success effect. No third-party system APKs included.
+License: GPL-3.0-only. Full license text: https://www.gnu.org/licenses/gpl-3.0.txt
