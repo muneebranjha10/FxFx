@@ -18,46 +18,45 @@ internal object FxShader {
             float2 n = q / max(r, 0.001);
             float a = atan(q.y, q.x + 0.00001);
             if (mode < 0.5) {
-                // A fixed sensor centre and a moving optical normal, rather than
-                // a moving painted ring. The lens interior must actually replace
-                // the corresponding wallpaper pixels with displaced samples.
-                float ripple = sin(a*3.0+time*1.65)*0.004
-                             + sin(a*5.0-time*1.25)*0.003;
-                float R = radius*(1.0+ripple)*(1.0-0.045*press);
+                // A fixed physical aperture. Animate the optical field, not
+                // the position of the sensor or a painted ring.
+                float R = radius*(1.0-0.045*press);
                 float u = r / max(R,1.0);
-                if (u >= 1.01) return half4(0.0);
-                float mask = 1.0-smoothstep(0.975,1.0,u);
+                if (u >= 1.0) return half4(0.0);
+                float mask = 1.0-smoothstep(0.980,1.0,u);
 
-                // Convex magnification throughout the lens and a steep bevel.
-                // Keep the displacement continuous at the centre.
-                float bevel = smoothstep(0.34,0.98,u);
-                float bulge = 0.24*u*(1.0-0.32*u);
-                float edgeBend = 0.29*bevel*bevel*bevel;
-                float localWave = 0.025*sin(u*8.0-time*2.15+a*2.0)*u;
-                float2 tangent = float2(-n.y,n.x);
-                float shear = 0.045*sin(a*2.0+u*5.0-time*1.9)
-                            * sin(clamp(u,0.0,1.0)*3.14159265);
-                float2 samplePoint = p - n*R*(bulge+edgeBend+localWave)
-                                      + tangent*R*shear;
-                float dispersion = R*(0.003+0.070*bevel*bevel);
+                // Spiral refraction: outward-travelling radial wave crests
+                // rotate the sampling direction within the curved droplet.
+                // All curves come from displaced wallpaper pixels.
+                float phase = u*18.0-time*4.8;
+                float field = sin(phase+2.0*a)+0.32*sin(u*29.0-time*6.0-a*3.0);
+                float inner = smoothstep(0.015,0.18,u)*(1.0-smoothstep(0.76,0.99,u));
+                float spin = (1.18*(1.0-u)+0.36*field*inner
+                             +0.26*sin(time*1.65+u*5.0)*inner);
+                float cs = cos(spin);
+                float sn = sin(spin);
+                float2 rotated = float2(n.x*cs-n.y*sn,n.x*sn+n.y*cs);
+                float bevel = smoothstep(0.42,0.99,u);
+                float lens = 0.88*u - 0.37*bevel*bevel*bevel;
+                float wave = 0.125*field*inner;
+                float sampleRadius = max(0.0,lens+wave);
+                float2 samplePoint = center + rotated*R*sampleRadius;
+                float2 dispersion = n*R*(0.002+0.072*bevel*bevel);
                 float3 glass = float3(
-                    wallpaper.eval(samplePoint+n*dispersion).r,
+                    wallpaper.eval(samplePoint+dispersion).r,
                     wallpaper.eval(samplePoint).g,
-                    wallpaper.eval(samplePoint-n*dispersion).b);
+                    wallpaper.eval(samplePoint-dispersion).b);
 
-                // Narrow blue/cyan and amber specular highlights, not an
-                // opaque coloured stroke. Screen y grows downward.
-                float rim = smoothstep(0.935,0.983,u)
-                          *(1.0-smoothstep(0.986,1.0,u));
-                float light = clamp(dot(n,normalize(float2(-0.45,-1.0))),0.0,1.0);
-                float warm = clamp(dot(n,normalize(float2(0.7,1.0))),0.0,1.0);
-                float shimmer = 0.78+0.22*sin(a*4.0-time*1.5);
-                float3 coolSpec = float3(0.30,0.66,1.0)*light;
-                float3 warmSpec = float3(1.0,0.74,0.30)*warm;
-                glass += (coolSpec+warmSpec)*rim*0.42*shimmer;
-                glass *= 1.0-0.045*bevel*(1.0-light);
-                // Full alpha is essential here: optical transparency is the
-                // sampled wallpaper, not a nearly transparent overlay.
+                // Glass bevel: layered narrow glints, not a wide coloured ring.
+                float rim = smoothstep(0.940,0.981,u)*(1.0-smoothstep(0.986,1.0,u));
+                float outer = smoothstep(0.977,0.992,u)*(1.0-smoothstep(0.994,1.0,u));
+                float sky = 0.20+0.80*max(0.0,dot(n,normalize(float2(-0.15,-1.0))));
+                float amber = max(0.0,dot(n,normalize(float2(0.8,0.45))));
+                float shifting = 0.90+0.10*sin(a*3.0-time*1.7);
+                glass += rim*shifting*(float3(0.11,0.34,0.67)*sky
+                                  +float3(0.55,0.28,0.04)*amber)*0.46;
+                glass += outer*float3(0.12,0.30,0.34)*0.45;
+                glass *= 1.0-0.075*bevel*(1.0-sky);
                 return half4(half3(clamp(glass,0.0,1.0)*mask),half(mask));
             }
             float t = clamp(progress,0.0,1.0);

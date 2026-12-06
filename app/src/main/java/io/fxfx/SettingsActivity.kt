@@ -27,11 +27,12 @@ class SettingsActivity:Activity(){
         super.onCreate(savedInstanceState)
         File(filesDir,"wallpaper.jpg").delete(); File(filesDir,"wallpaper.tmp").delete()
         val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(32,48,32,32)}
-        layout.addView(TextView(this).apply{text="FxFx — Fingerprint v0.3";textSize=25f})
+        layout.addView(TextView(this).apply{text="FxFx — Fingerprint v0.4";textSize=25f})
         status=TextView(this);layout.addView(status)
         master=Switch(this).apply{text="Liquid-glass fingerprint";isEnabled=false};layout.addView(master)
         ripple=Switch(this).apply{text="Fingerprint success shockwave";isEnabled=false};layout.addView(ripple)
         layout.addView(TextView(this).apply{text="Enable FxFx in an API 102-compatible LSPosed framework; select System UI and Samsung Biometrics. Wallpaper is detected automatically. Enable and reboot. If visuals fail, disable the module. Native authentication is untouched. Experimental: static lock-screen wallpaper, screen-aligned image sampling; exact Samsung crop not guaranteed. Live wallpapers and AOD are not yet supported.";textSize=16f})
+        layout.addView(Button(this).apply{text="Test optical motion (grid preview)";setOnClickListener{startActivity(Intent(this@SettingsActivity,OpticalPreviewActivity::class.java))}})
         setContentView(layout)
         master.setOnCheckedChangeListener{_,v->if(!binding)write("enabled",v)}
         ripple.setOnCheckedChangeListener{_,v->if(!binding)write("ripple",v)}
