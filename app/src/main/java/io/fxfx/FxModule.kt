@@ -32,10 +32,10 @@ class FxModule : XposedModule() {
     override fun onPackageReady(param: PackageReadyParam) {
         if (!param.isFirstPackage || param.packageName !in SCOPES || (process!=null && process!=param.packageName)) return
         if (installed) return
-        installed=true; logger=this; log("FxFx v0.13 process=$process package=${param.packageName}")
+        installed=true; logger=this; log("FxFx v0.14 process=$process package=${param.packageName}")
         try {
             prefs=getRemotePreferences("fxfx")
-            reload(); log("v0.13 preferences: enabled=$enabled ripple=$ripple"); prefs?.registerOnSharedPreferenceChangeListener(listener)
+            reload(); log("v0.14 preferences: enabled=$enabled ripple=$ripple"); prefs?.registerOnSharedPreferenceChangeListener(listener)
         } catch(t: Throwable) { log("Preferences unavailable; visual changes disabled",t) }
         try {
             if(param.packageName==BIO) installBio(param.classLoader) else installSystemUi(param.classLoader)
@@ -231,7 +231,7 @@ private class Lens(view:ImageView):View.OnAttachStateChangeListener {
         try{
             val bitmap=WallpaperSource.get(v.context,FxModule.revision)
             if(bitmap==null || bitmap.isRecycled){
-                if(!missing){missing=true;FxModule.log("v0.13 wallpaper unavailable; native draw preserved")}
+                if(!missing){missing=true;FxModule.log("v0.14 wallpaper unavailable; native draw preserved")}
                 v.postInvalidateDelayed(if(WallpaperSource.isLiveUnsupported()) 2000L else 200L);return false
             }
             val screen=v.context.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds?:return false
@@ -252,11 +252,11 @@ private class Lens(view:ImageView):View.OnAttachStateChangeListener {
             s.setFloatUniform("center",x,y);s.setFloatUniform("radius",r)
             s.setFloatUniform("time",((now-firstFrame)%600000L)/1000f);s.setFloatUniform("press",amount)
             s.setFloatUniform("progress",0f);s.setFloatUniform("mode",0f);s.setFloatUniform("extent",1f)
-            canvas.drawRect(x-r,y-r,x+r,y+r,paint)
-            if(!reported){reported=true;FxModule.log("v0.13 atomic lens drawn: icon=${v.width}x${v.height}, position=${pos[0]},${pos[1]}, radius=$r, wallpaper=${bitmap.width}x${bitmap.height}")}
+            canvas.drawRect(x-r*1.025f,y-r*1.025f,x+r*1.025f,y+r*1.025f,paint)
+            if(!reported){reported=true;FxModule.log("v0.14 atomic lens drawn: icon=${v.width}x${v.height}, position=${pos[0]},${pos[1]}, radius=$r, wallpaper=${bitmap.width}x${bitmap.height}")}
             v.postInvalidateOnAnimation()
             return true
-        }catch(t:Throwable){FxModule.log("v0.13 draw failed; native icon preserved; retry scheduled",t);disable();return false}
+        }catch(t:Throwable){FxModule.log("v0.14 draw failed; native icon preserved; retry scheduled",t);disable();return false}
     }
 }
 
