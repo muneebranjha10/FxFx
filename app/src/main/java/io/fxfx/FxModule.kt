@@ -32,7 +32,7 @@ class FxModule : XposedModule() {
     override fun onPackageReady(param: PackageReadyParam) {
         if (!param.isFirstPackage || param.packageName !in SCOPES || (process!=null && process!=param.packageName)) return
         if (installed) return
-        installed=true; logger=this; log("FxFx v0.5 process=$process package=${param.packageName}")
+        installed=true; logger=this; log("FxFx v0.6 process=$process package=${param.packageName}")
         try {
             prefs=getRemotePreferences("fxfx")
             reload(); prefs?.registerOnSharedPreferenceChangeListener(listener)
@@ -61,6 +61,7 @@ class FxModule : XposedModule() {
             val v=field(window,"mAnimationView") as? ImageView ?: return
             main.post {
                 if (!targets.containsKey(v)) { targets[v]=Lens(v); log("Samsung keyguard animation view discovered: ${v.width}x${v.height}") }
+                installActualIconDraw(v)
                 targets[v]?.install()
                 v.invalidate()
             }
@@ -77,6 +78,28 @@ class FxModule : XposedModule() {
             val lens=if(v!=null) targets[v] else null
             val rendered=if(v!=null && c!=null && lens!=null) runCatching { lens.replaceStock(c) }.getOrElse { log("Lens draw failed; stock restored",it); lens.disable(); false } else false
             if(rendered) null else chain.proceed()
+        }
+    }
+    // Lottie may override ImageView.onDraw and never call its superclass.
+    // Hook the actual subclass drawing method as well as ImageView; only
+    // suppress drawing for registered keyguard icons with an active lens.
+    private val iconDrawHooks=mutableSetOf<Class<*>>()
+    private fun installActualIconDraw(view:ImageView){
+        var type:Class<*>?=view.javaClass
+        while(type!=null && type!=ImageView::class.java){
+            val current=type
+            val method=runCatching{current.getDeclaredMethod("onDraw",Canvas::class.java)}.getOrNull()
+            if(method!=null){
+                if(iconDrawHooks.add(current))hook(method){chain->
+                    val icon=chain.thisObject as? ImageView
+                    val canvas=chain.args.firstOrNull() as? Canvas
+                    val lens=if(icon!=null)targets[icon]else null
+                    val handled=if(lens!=null && canvas!=null)runCatching{lens.replaceStock(canvas)}.getOrElse{lens.disable();log("Subclass draw fallback",it);false}else false
+                    if(handled)null else chain.proceed()
+                }
+                return
+            }
+            type=current.superclass
         }
     }
     private fun press(client: Any?, down: Boolean) {
@@ -149,6 +172,7 @@ private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.On
     private var previous=0L
     private var lastGood=0L
     private var sourceLogged=false
+    private var stockSuppressedLogged=false
     private var waitingLogged=false
     private var shader:RuntimeShader?=null
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
@@ -168,7 +192,7 @@ private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.On
         hostRef=java.lang.ref.WeakReference(host)
         host.overlay.add(this)
         attached=true
-        FxModule.log("v0.5 overlay installed: ${host.javaClass.simpleName}, icon ${v.javaClass.simpleName}")
+        FxModule.log("v0.6 overlay installed: ${host.javaClass.simpleName}, icon ${v.javaClass.simpleName}")
         refresh()
     }
     private fun remove(){
@@ -206,6 +230,7 @@ private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.On
             refresh()
             return false
         }
+        if(!stockSuppressedLogged){stockSuppressedLogged=true;FxModule.log("v0.6 confirmed custom lens replacing native icon draw")}
         return true
     }
     override fun draw(canvas:Canvas){
@@ -216,7 +241,7 @@ private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.On
             val bitmap=WallpaperSource.get(v.context,FxModule.revision)
             if(bitmap==null || bitmap.isRecycled){
                 lastGood=0L
-                if(!waitingLogged){waitingLogged=true;FxModule.log("v0.5 waiting for automatic wallpaper; stock icon retained")}
+                if(!waitingLogged){waitingLogged=true;FxModule.log("v0.6 waiting for automatic wallpaper; stock icon retained")}
                 v.invalidate();schedule(250);return
             }
             val screen=v.context.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds ?: return
@@ -224,7 +249,7 @@ private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.On
             val x=pos[0]-hostPos[0]+v.width/2f
             val y=pos[1]-hostPos[1]+v.height/2f
             val available=minOf(x,y,h.width-x,h.height-y)
-            val r=minOf(screen.width()*0.105f,available/1.055f)
+            val r=minOf(screen.width()*0.100f,available/1.055f)
             if(r<4f){lastGood=0L;v.invalidate();return}
             val s=shader?:RuntimeShader(FxShader.SOURCE).also{shader=it;paint.shader=it}
             val transform="${screen.width()},${screen.height()},${hostPos[0]},${hostPos[1]}"
@@ -243,9 +268,9 @@ private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.On
             val first=lastGood==0L
             lastGood=now
             if(first)v.invalidate()
-            if(!sourceLogged){sourceLogged=true;FxModule.log("v0.5 optical overlay active: screen=${screen.width()}x${screen.height()}, host=${h.width}x${h.height}, icon=${v.width}x${v.height}, radius=$r, wallpaper=${bitmap.width}x${bitmap.height}")}
+            if(!sourceLogged){sourceLogged=true;FxModule.log("v0.6 optical overlay active: screen=${screen.width()}x${screen.height()}, host=${h.width}x${h.height}, icon=${v.width}x${v.height}, radius=$r, wallpaper=${bitmap.width}x${bitmap.height}")}
             schedule(0)
-        }catch(t:Throwable){FxModule.log("v0.5 optical overlay failed; stock restored",t);lastGood=0L;failed=true;v.invalidate();h.post{remove()}}
+        }catch(t:Throwable){FxModule.log("v0.6 optical overlay failed; stock restored",t);lastGood=0L;failed=true;v.invalidate();h.post{remove()}}
     }
     override fun setAlpha(alpha:Int){paint.alpha=alpha}
     override fun setColorFilter(filter:android.graphics.ColorFilter?){paint.colorFilter=filter}

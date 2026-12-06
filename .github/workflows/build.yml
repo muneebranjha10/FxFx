@@ -24,6 +24,6 @@ jobs:
         run: gradle :app:assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: FxFx-v0.5.0-alpha
+          name: FxFx-v0.6.0-alpha
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error

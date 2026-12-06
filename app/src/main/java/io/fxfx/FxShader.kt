@@ -18,49 +18,51 @@ internal object FxShader {
             float2 n = q / max(r, 0.001);
             float a = atan(q.y, q.x + 0.00001);
             if (mode < 0.5) {
-                // Approximate the reference's irregular, almost circular droplet.
-                // Displace a shallow optical surface, not a painted outline.
-                float2 drift = radius*0.012*float2(sin(time*1.55),cos(time*1.32));
-                float2 local = (q-drift)/max(radius*(1.0-0.045*press),1.0);
-                local.y *= 1.018;
-                float theta = atan(local.y,local.x+0.00001);
-                float boundary = 1.0 + 0.014*cos(theta*3.0+time*1.4)
-                                     + 0.008*sin(theta*5.0-time*1.1);
-                float u = length(local)/boundary;
-                if (u >= 1.0) return half4(0.0);
-                float mask = 1.0-smoothstep(0.984,1.0,u);
-                float2 normal = local/max(length(local),0.0001);
-                float2 tangent = float2(-normal.y,normal.x);
+                // Reference: a nearly circular clear droplet with a moving
+                // optical field. No flat fill, artificial fingerprint lines,
+                // or thick stroke. Every interior pixel samples the wallpaper.
                 float R = radius*(1.0-0.045*press);
-                float bevel = smoothstep(0.40,0.995,u);
-                float interior = smoothstep(0.0,0.22,u)*(1.0-smoothstep(0.83,1.0,u));
-
-                // Internal curved caustics follow a gently turning liquid
-                // normal. Two travelling waves bend existing wallpaper detail.
-                float phase = u*15.0-time*3.8+1.6*theta;
-                float wave = sin(phase)+0.30*sin(u*24.0-time*5.1-2.0*theta);
-                float twist = 0.52*(1.0-u)+0.22*sin(time*1.5+u*5.4)*interior;
-                float2 direction = normal*cos(twist)+tangent*sin(twist);
-                float magnification = u*(0.89-0.09*u);
-                float radial = max(0.0,magnification-0.30*bevel*bevel*bevel
-                                  +0.105*wave*interior);
-                float2 samplePoint = center+drift+R*direction*radial;
-                samplePoint += tangent*R*0.07*cos(phase)*interior;
-                float2 dispersion = normal*R*(0.0015+0.065*bevel*bevel);
-                float3 glass = float3(wallpaper.eval(samplePoint+dispersion).r,
+                float2 drift = R*0.009*float2(sin(time*1.35),cos(time*1.13));
+                float2 local = (q-drift)/max(R,1.0);
+                float u = length(local);
+                if (u >= 1.0) return half4(0.0);
+                float mask = 1.0-smoothstep(0.988,1.0,u);
+                float2 normal = local/max(u,0.0001);
+                float2 tangent = float2(-normal.y,normal.x);
+                float theta = atan(local.y,local.x+0.00001);
+                // Smooth rotational flow: twist is strongest in the inner
+                // half and dies out at the glass edge. A slow moving centre
+                // changes the curvature without rotating the circular rim.
+                float2 flowCenter = 0.07*float2(cos(time*1.3),sin(time*1.3));
+                float2 v = local-flowCenter;
+                float z = length(v);
+                float inside = 1.0-smoothstep(0.60,0.99,u);
+                float twist = (1.10+0.26*sin(time*1.7))*exp(-2.8*z*z)*inside;
+                float cs = cos(twist), sn = sin(twist);
+                float2 turned = float2(v.x*cs-v.y*sn,v.x*sn+v.y*cs)+flowCenter;
+                // Coherent travelling crests warp texture into curved lines.
+                // Taper at centre and edge to avoid discontinuities.
+                float envelope = smoothstep(0.02,0.21,u)*inside;
+                float phase = u*12.5-time*3.1+theta*1.5;
+                turned += normal*(0.092*sin(phase)+0.029*sin(u*22.0-time*4.3-theta*2.0))*envelope;
+                turned += tangent*0.082*cos(phase)*envelope;
+                // Clear centre and steep curved glass shoulder.
+                float bevel = smoothstep(0.65,0.985,u);
+                float2 samplePoint = center+drift+R*(turned*(1.0-0.075*inside)-normal*0.23*bevel*bevel);
+                float2 split = normal*R*(0.001+0.062*bevel*bevel);
+                float3 glass = float3(wallpaper.eval(samplePoint+split).r,
                                       wallpaper.eval(samplePoint).g,
-                                      wallpaper.eval(samplePoint-dispersion).b);
-
-                // Curved optical rim: inner dark bevel, thin directional
-                // blue reflection and amber underside; no filled colour.
-                float innerRim = smoothstep(0.860,0.948,u)*(1.0-smoothstep(0.950,0.983,u));
-                float rim = smoothstep(0.937,0.978,u)*(1.0-smoothstep(0.987,1.0,u));
-                float sky = 0.35+0.65*max(0.0,dot(normal,normalize(float2(-0.2,-1.0))));
-                float warm = max(0.0,dot(normal,normalize(float2(0.18,1.0))));
-                float glint = 0.88+0.12*sin(theta*3.0-time*1.5);
-                glass *= 1.0-innerRim*0.16*(1.0-0.6*sky);
-                glass += rim*glint*(float3(0.12,0.40,0.72)*sky
-                                 +float3(0.62,0.36,0.055)*warm)*0.45;
+                                      wallpaper.eval(samplePoint-split).b);
+                // Thin iridescent rim sampled from the environment, with
+                // a cool inner caustic and a warm outer glint.
+                float innerEdge = smoothstep(0.916,0.959,u)*(1.0-smoothstep(0.965,0.986,u));
+                float outerEdge = smoothstep(0.962,0.984,u)*(1.0-smoothstep(0.990,1.0,u));
+                float glint = 0.68+0.32*cos(theta*2.0-time*1.05);
+                float upper = 0.55+0.45*max(0.0,-normal.y);
+                float lower = 0.42+0.58*max(0.0,normal.y);
+                glass = mix(glass, float3(0.12,0.65,1.0),innerEdge*upper*(0.22+0.20*glint));
+                glass = mix(glass, float3(1.0,0.79,0.32),outerEdge*lower*0.46);
+                glass += float3(0.10,0.12,0.12)*outerEdge*glint;
                 return half4(half3(clamp(glass,0.0,1.0)*mask),half(mask));
             }
             float t = clamp(progress,0.0,1.0);
