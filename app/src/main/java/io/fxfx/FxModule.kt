@@ -32,10 +32,10 @@ class FxModule : XposedModule() {
     override fun onPackageReady(param: PackageReadyParam) {
         if (!param.isFirstPackage || param.packageName !in SCOPES || (process!=null && process!=param.packageName)) return
         if (installed) return
-        installed=true; logger=this; log("FxFx v0.14 process=$process package=${param.packageName}")
+        installed=true; logger=this; log("FxFx v0.15 process=$process package=${param.packageName}")
         try {
             prefs=getRemotePreferences("fxfx")
-            reload(); log("v0.14 preferences: enabled=$enabled ripple=$ripple"); prefs?.registerOnSharedPreferenceChangeListener(listener)
+            reload(); log("v0.15 preferences: enabled=$enabled ripple=$ripple"); prefs?.registerOnSharedPreferenceChangeListener(listener)
         } catch(t: Throwable) { log("Preferences unavailable; visual changes disabled",t) }
         try {
             if(param.packageName==BIO) installBio(param.classLoader) else installSystemUi(param.classLoader)
@@ -231,7 +231,7 @@ private class Lens(view:ImageView):View.OnAttachStateChangeListener {
         try{
             val bitmap=WallpaperSource.get(v.context,FxModule.revision)
             if(bitmap==null || bitmap.isRecycled){
-                if(!missing){missing=true;FxModule.log("v0.14 wallpaper unavailable; native draw preserved")}
+                if(!missing){missing=true;FxModule.log("v0.15 wallpaper unavailable; native draw preserved")}
                 v.postInvalidateDelayed(if(WallpaperSource.isLiveUnsupported()) 2000L else 200L);return false
             }
             val screen=v.context.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds?:return false
@@ -239,7 +239,7 @@ private class Lens(view:ImageView):View.OnAttachStateChangeListener {
             val r=minOf(screen.width()*0.098f,minOf(v.width,v.height)*0.48f)
             if(r<4f)return false
             val x=v.width/2f;val y=v.height/2f
-            val s=shader?:RuntimeShader(FxShader.SOURCE).also{shader=it;paint.shader=it}
+            val s=shader?:FxShader.create().also{shader=it;paint.shader=it}
             val transform="${screen.width()},${screen.height()},${pos[0]},${pos[1]}"
             if(cachedBitmap!==bitmap||cachedTransform!=transform){
                 s.setInputShader("wallpaper",WallpaperSource.texture(bitmap,screen.width(),screen.height(),pos[0],pos[1]))
@@ -253,10 +253,10 @@ private class Lens(view:ImageView):View.OnAttachStateChangeListener {
             s.setFloatUniform("time",((now-firstFrame)%600000L)/1000f);s.setFloatUniform("press",amount)
             s.setFloatUniform("progress",0f);s.setFloatUniform("mode",0f);s.setFloatUniform("extent",1f)
             canvas.drawRect(x-r*1.025f,y-r*1.025f,x+r*1.025f,y+r*1.025f,paint)
-            if(!reported){reported=true;FxModule.log("v0.14 atomic lens drawn: icon=${v.width}x${v.height}, position=${pos[0]},${pos[1]}, radius=$r, wallpaper=${bitmap.width}x${bitmap.height}")}
+            if(!reported){reported=true;FxModule.log("v0.15 atomic lens drawn: icon=${v.width}x${v.height}, position=${pos[0]},${pos[1]}, radius=$r, wallpaper=${bitmap.width}x${bitmap.height}")}
             v.postInvalidateOnAnimation()
             return true
-        }catch(t:Throwable){FxModule.log("v0.14 draw failed; native icon preserved; retry scheduled",t);disable();return false}
+        }catch(t:Throwable){FxModule.log("v0.15 draw failed; native icon preserved; retry scheduled",t);disable();return false}
     }
 }
 
@@ -288,7 +288,7 @@ private object Ripple {
     }
 }
 private class Wave(ctx:Context,private val bitmap:android.graphics.Bitmap,private val point:PointF,private val wm:WindowManager):View(ctx){
-    private val shader=RuntimeShader(FxShader.SOURCE)
+    private val shader=FxShader.create()
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{shader=this@Wave.shader}
     private var start=0L
     private var ended=false

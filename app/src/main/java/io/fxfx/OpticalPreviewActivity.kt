@@ -23,7 +23,7 @@ class OpticalPreviewActivity:Activity(){
     private class Preview(context:Context):View(context){
         private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
         private val text=Paint(Paint.ANTI_ALIAS_FLAG).apply{color=Color.WHITE;textSize=14f*resources.displayMetrics.scaledDensity}
-        private val effect=RuntimeShader(FxShader.SOURCE)
+        private val effect=FxShader.create()
         private var texture:Bitmap?=null
         private val start=SystemClock.uptimeMillis()
         private var waveStart=0L
