@@ -42,15 +42,15 @@ internal object FxShader {
                 float2 v = local-pivot;
                 float z = length(v);
                 float core = 1.0-smoothstep(0.43,0.91,u);
-                float turn = phi + 0.50*sin(z*9.5-phi*1.2) + 1.40*(1.0-clamp(z,0.0,1.0));
+                float turn = core*(0.62*sin(phi) + 0.32*sin(z*9.5-phi*1.2) + 0.88*(1.0-clamp(z,0.0,1.0)));
                 float cs = cos(turn), sn = sin(turn);
                 float2 rotated = float2(v.x*cs-v.y*sn,v.x*sn+v.y*cs)+pivot;
                 // Blend sample positions, not colors; no double image/blur.
-                float2 flowing = mix(local,rotated,core*0.92);
+                float2 flowing = mix(local,rotated, smoothstep(0.0,0.20,core));
                 float2 tangent = float2(-normal.y,normal.x);
                 float pulse = sin(u*13.0-phi*2.0+theta*2.0);
                 float envelope = smoothstep(0.0,0.18,u)*(1.0-smoothstep(0.74,0.98,u));
-                flowing += envelope*(normal*0.095*pulse+tangent*0.105*cos(u*13.0-phi*2.0+theta*2.0));
+                flowing += envelope*(normal*0.125*pulse+tangent*0.135*cos(u*13.0-phi*2.0+theta*2.0));
                 float2 coord = center+drift+R*flowing;
                 // Preserve the original GlassLayer cubic refraction profile.
                 float2 offset = -normal * edge * 1.12 * bend;
@@ -68,8 +68,8 @@ internal object FxShader {
                 float light = clamp(dot(normal,normalize(float2(-0.5,-0.85))),0.0,1.0);
                 float shade = clamp(dot(normal,normalize(float2(0.5,0.85))),0.0,1.0);
                 float shimmer = 0.85+0.15*sin(theta*2.0-phi);
-                glass *= 1.0-shoulder*(0.30+0.14*shade);
-                glass = mix(glass,float3(0.055,0.27,0.50),caustic*(0.38+0.12*light)*shimmer);
+                glass *= 1.0-shoulder*(0.24+0.12*shade);
+                glass = mix(glass,float3(0.055,0.27,0.50),caustic*(0.27+0.15*light)*shimmer);
                 glass += rim*shimmer*(float3(0.20,0.51,0.79)*(0.55+0.45*light)
                                      +float3(0.59,0.30,0.04)*shade)*0.46;
                 return half4(half3(clamp(glass,0.0,1.0)*mask),half(mask));

@@ -32,13 +32,14 @@ class FxModule : XposedModule() {
     override fun onPackageReady(param: PackageReadyParam) {
         if (!param.isFirstPackage || param.packageName !in SCOPES || (process!=null && process!=param.packageName)) return
         if (installed) return
-        installed=true; logger=this; log("FxFx v0.7 process=$process package=${param.packageName}")
+        installed=true; logger=this; log("FxFx v0.8 process=$process package=${param.packageName}")
         try {
             prefs=getRemotePreferences("fxfx")
             reload(); prefs?.registerOnSharedPreferenceChangeListener(listener)
         } catch(t: Throwable) { log("Preferences unavailable; visual changes disabled",t) }
         try {
             if(param.packageName==BIO) installBio(param.classLoader) else installSystemUi(param.classLoader)
+            WallpaperSource.setOnChanged { main.post { targets.keys.toList().forEach { targets[it]?.wallpaperChanged(); it.invalidate() } } }
             main.post { app()?.let { registerWallpaperChanges(it) } }
         } catch(t: Throwable) { log("Hook setup failed",t) }
     }
@@ -60,6 +61,7 @@ class FxModule : XposedModule() {
             if (!keyguard.isInstance(window)) return
             val v=field(window,"mAnimationView") as? ImageView ?: return
             main.post {
+                registerWallpaperChanges(v.context)
                 if (!targets.containsKey(v)) { targets[v]=Lens(v); log("Samsung keyguard animation view discovered: ${v.width}x${v.height}") }
                 installActualIconDraw(v)
                 targets[v]?.install()
@@ -106,8 +108,42 @@ class FxModule : XposedModule() {
         val v=field(field(client,"mKeyguardWindow"),"mAnimationView") as? ImageView ?: return
         main.post { targets[v]?.pressed=down; targets[v]?.refresh(); v.invalidate() }
     }
+    private var wallpaperRegistered=false
+    private var colorsRegistered=false
+    private val refreshWallpaper=Runnable{
+        WallpaperSource.invalidate()
+        app()?.let{if(enabled)WallpaperSource.get(it,revision)}
+    }
     private fun registerWallpaperChanges(ctx:Context){
-        runCatching { ctx.registerReceiver(object:android.content.BroadcastReceiver(){ override fun onReceive(c:Context?,i:android.content.Intent?){WallpaperSource.invalidate(); if(enabled)WallpaperSource.get(ctx,revision);targets.keys.toList().forEach{targets[it]?.refresh();it.invalidate()} } },android.content.IntentFilter(android.content.Intent.ACTION_WALLPAPER_CHANGED),Context.RECEIVER_EXPORTED) }.onFailure{log("Wallpaper listener unavailable",it)}
+        val context=ctx.applicationContext?:ctx
+        if(!wallpaperRegistered)runCatching{
+            val filter=android.content.IntentFilter().apply{
+                addAction(android.content.Intent.ACTION_WALLPAPER_CHANGED)
+                addAction(android.content.Intent.ACTION_SCREEN_ON)
+            }
+            context.registerReceiver(object:android.content.BroadcastReceiver(){
+                override fun onReceive(c:Context?,i:android.content.Intent?){
+                    if(i?.action==android.content.Intent.ACTION_WALLPAPER_CHANGED){
+                        main.removeCallbacks(refreshWallpaper)
+                        main.postDelayed(refreshWallpaper,180)
+                    }else if(i?.action==android.content.Intent.ACTION_SCREEN_ON){
+                        if(enabled)WallpaperSource.get(context,revision)
+                        targets.keys.toList().forEach{targets[it]?.install();targets[it]?.refresh();it.invalidate()}
+                    }
+                }
+            },filter,Context.RECEIVER_EXPORTED)
+            wallpaperRegistered=true
+        }.onFailure{log("Wallpaper receiver unavailable",it)}
+        if(!colorsRegistered)runCatching{
+            val wm=android.app.WallpaperManager.getInstance(context)
+            wm.addOnColorsChangedListener(android.app.WallpaperManager.OnColorsChangedListener{_,which->
+                if(which and 3!=0){
+                    main.removeCallbacks(refreshWallpaper)
+                    main.postDelayed(refreshWallpaper,350)
+                }
+            },main)
+            colorsRegistered=true
+        }.onFailure{log("Wallpaper colors listener unavailable",it)}
     }
     private fun installSystemUi(loader: ClassLoader) {
         runCatching {
@@ -192,7 +228,7 @@ private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.On
         hostRef=java.lang.ref.WeakReference(host)
         host.overlay.add(this)
         attached=true
-        FxModule.log("v0.7 overlay installed: ${host.javaClass.simpleName}, icon ${v.javaClass.simpleName}")
+        FxModule.log("v0.8 overlay installed: ${host.javaClass.simpleName}, icon ${v.javaClass.simpleName}")
         refresh()
     }
     private fun remove(){
@@ -205,6 +241,12 @@ private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.On
     override fun onViewDetachedFromWindow(v:View){remove()}
     fun disable(){failed=true;lastGood=0L;remove();ref.get()?.invalidate()}
     private fun eligible(v:View)= !failed && FxModule.enabled && v.isAttachedToWindow && v.isShown && v.alpha>0.01f && v.width>=8 && v.height>=8 && v.display?.state==Display.STATE_ON && v.context.getSystemService(PowerManager::class.java)?.isInteractive==true
+    fun wallpaperChanged(){
+        cachedBitmap=null;cachedTransform="";lastGood=0L;waitingLogged=false;sourceLogged=false;stockSuppressedLogged=false
+        val v=ref.get()?:return
+        if(!failed && v.isAttachedToWindow){install();refresh()}
+        v.invalidate()
+    }
     fun refresh(){
         val v=ref.get()?:return
         val h=hostRef?.get()?:return
@@ -212,7 +254,7 @@ private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.On
         setBounds(0,0,h.width,h.height)
         invalidateSelf()
         h.invalidate()
-        if(!eligible(v)){lastGood=0L;v.invalidate()}
+        if(!eligible(v)){lastGood=0L;v.invalidate()}else if(!scheduled){schedule(32)}
     }
     private fun schedule(delay:Long){
         val h=hostRef?.get()?:return
@@ -224,13 +266,14 @@ private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.On
         val v=ref.get()?:return false
         if(!attached && !failed)install()
         if(!eligible(v)||!canvas.isHardwareAccelerated)return false
+        if(WallpaperSource.get(v.context,FxModule.revision)==null){lastGood=0L;refresh();return false}
         // Suppress stock drawing only after the independent optical layer has
         // successfully rendered a recent frame. Failure restores stock.
         if(lastGood==0L || SystemClock.uptimeMillis()-lastGood>200L){
             refresh()
             return false
         }
-        if(!stockSuppressedLogged){stockSuppressedLogged=true;FxModule.log("v0.7 confirmed custom lens replacing native icon draw")}
+        if(!stockSuppressedLogged){stockSuppressedLogged=true;FxModule.log("v0.8 confirmed custom lens replacing native icon draw")}
         return true
     }
     override fun draw(canvas:Canvas){
@@ -241,7 +284,7 @@ private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.On
             val bitmap=WallpaperSource.get(v.context,FxModule.revision)
             if(bitmap==null || bitmap.isRecycled){
                 lastGood=0L
-                if(!waitingLogged){waitingLogged=true;FxModule.log("v0.7 waiting for automatic wallpaper; stock icon retained")}
+                if(!waitingLogged){waitingLogged=true;FxModule.log("v0.8 waiting for automatic wallpaper; stock icon retained")}
                 v.invalidate();schedule(250);return
             }
             val screen=v.context.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds ?: return
@@ -268,9 +311,9 @@ private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.On
             val first=lastGood==0L
             lastGood=now
             if(first)v.invalidate()
-            if(!sourceLogged){sourceLogged=true;FxModule.log("v0.7 optical overlay active: screen=${screen.width()}x${screen.height()}, host=${h.width}x${h.height}, icon=${v.width}x${v.height}, radius=$r, wallpaper=${bitmap.width}x${bitmap.height}")}
+            if(!sourceLogged){sourceLogged=true;FxModule.log("v0.8 optical overlay active: screen=${screen.width()}x${screen.height()}, host=${h.width}x${h.height}, icon=${v.width}x${v.height}, radius=$r, wallpaper=${bitmap.width}x${bitmap.height}")}
             schedule(0)
-        }catch(t:Throwable){FxModule.log("v0.7 optical overlay failed; stock restored",t);lastGood=0L;failed=true;v.invalidate();h.post{remove()}}
+        }catch(t:Throwable){FxModule.log("v0.8 optical overlay failed; stock restored",t);lastGood=0L;failed=true;v.invalidate();h.post{remove()}}
     }
     override fun setAlpha(alpha:Int){paint.alpha=alpha}
     override fun setColorFilter(filter:android.graphics.ColorFilter?){paint.colorFilter=filter}

@@ -6,85 +6,125 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.Matrix
-import android.graphics.Rect
 import android.graphics.Shader
 import android.os.Process
 import android.os.SystemClock
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-// Only read the current wallpaper through the existing wallpaper service or its
-// own renderer. No screen capture, image picker, files exported or stored.
+// Static wallpaper only. Never capture the display, bypass protected content,
+// or use an old image as a substitute after a confirmed wallpaper change.
 internal object WallpaperSource {
-    private data class Frame(val bitmap: Bitmap,val crop: Rect?,val which:Int)
+    private data class Frame(val bitmap:Bitmap,val which:Int,val id:Int)
     private val worker=Executors.newSingleThreadExecutor()
     private val loading=AtomicBoolean(false)
+    private val state=Any()
     @Volatile private var frame:Frame?=null
     @Volatile private var rendered:Frame?=null
     @Volatile private var attemptedAt=-60000L
     @Volatile private var lastRevision=-1L
     @Volatile private var generation=0L
     @Volatile private var lastId=-2
+    @Volatile private var lastWhich=0
+    @Volatile private var callback:(()->Unit)?=null
     private var lastRendererInput:java.lang.ref.WeakReference<Bitmap>?=null
-    fun invalidate(){generation++;frame=null;rendered=null;lastRendererInput=null;attemptedAt=-60000L}
+    fun setOnChanged(action:()->Unit){callback=action}
+    private fun notifyChanged(){runCatching{callback?.invoke()}}
+    fun invalidate(){
+        synchronized(state){generation++;frame=null;rendered=null;lastRendererInput=null;attemptedAt=-60000L;lastId=-2;lastWhich=0}
+        FxModule.log("v0.8 wallpaper invalidated; fresh source requested")
+        notifyChanged()
+    }
     fun noteRendered(context:Context,which:Int,source:Bitmap){
+        // Only a known lock wallpaper from the existing renderer.
         if(which and WallpaperManager.FLAG_LOCK==0 || source.isRecycled)return
-        if(lastRendererInput?.get()===source && rendered!=null)return
-        runCatching {
-            val b=source.copy(Bitmap.Config.ARGB_8888,false) ?: return
-            rendered=Frame(b,null,which)
-            lastRendererInput=java.lang.ref.WeakReference(source)
-            FxModule.log("Automatic Samsung lock-wallpaper renderer source: ${b.width}x${b.height}")
+        val epoch=generation
+        val id=runCatching{WallpaperManager.getInstance(context).getWallpaperId(WallpaperManager.FLAG_LOCK)}.getOrDefault(-1)
+        if(id<=0)return
+        synchronized(state){if(lastRendererInput?.get()===source && rendered?.id==id)return}
+        runCatching{
+            val b=source.copy(Bitmap.Config.ARGB_8888,false)?:return
+            synchronized(state){
+                if(epoch!=generation)return
+                if(lastId>0 && (lastId!=id || lastWhich!=WallpaperManager.FLAG_LOCK))return
+                rendered=Frame(b,WallpaperManager.FLAG_LOCK,id)
+                lastRendererInput=java.lang.ref.WeakReference(source)
+            }
+            notifyChanged()
         }.onFailure{FxModule.log("Wallpaper renderer unavailable",it)}
     }
     fun get(context:Context,revision:Long):Bitmap?{
         val now=SystemClock.uptimeMillis()
-        if((revision!=lastRevision || now-attemptedAt>if(frame==null && rendered==null) 1500L else 5000L) && loading.compareAndSet(false,true)){
+        val retry=if(frame==null && rendered==null) 650L else 1800L
+        if((revision!=lastRevision || now-attemptedAt>=retry) && loading.compareAndSet(false,true)){
             attemptedAt=now;lastRevision=revision
             val epoch=generation
             val app=context.applicationContext?:context
-            worker.execute {
+            worker.execute{
                 try{
                     val wm=WallpaperManager.getInstance(app)
-                    val lockId=wm.getWallpaperId(WallpaperManager.FLAG_LOCK)
-                    val which=if(lockId<0)WallpaperManager.FLAG_SYSTEM else WallpaperManager.FLAG_LOCK
-                    val id=if(lockId<0)wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM)else lockId
-                    if(epoch!=generation)return@execute
-                    if(id!=lastId){if(lastId!=-2)rendered=null;lastId=id;frame=null}
-                    // Shared live wallpaper has no static image that can be matched safely.
+                    fun identity():Pair<Int,Int>{
+                        val lock=wm.getWallpaperId(WallpaperManager.FLAG_LOCK)
+                        return if(lock>0) WallpaperManager.FLAG_LOCK to lock else WallpaperManager.FLAG_SYSTEM to wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM)
+                    }
+                    val (which,id)=identity()
+                    var changed=false
+                    synchronized(state){
+                        if(epoch!=generation)return@execute
+                        if(id!=lastId || which!=lastWhich){
+                            frame=null
+                            if(rendered?.id!=id || rendered?.which!=which)rendered=null
+                            lastId=id;lastWhich=which;changed=true
+                        }
+                    }
+                    if(changed)notifyChanged()
                     val live=runCatching{wm.javaClass.getMethod("getWallpaperInfo",Int::class.javaPrimitiveType).invoke(wm,which)}.getOrNull()
-                    if(live!=null || (which==WallpaperManager.FLAG_SYSTEM && wm.wallpaperInfo!=null)){frame=null;rendered=null;return@execute}
-                    if(frame!=null && frame?.which==which)return@execute
-                    val user=(runCatching{Process.myUserHandle().javaClass.getMethod("getIdentifier").invoke(Process.myUserHandle()) as Int}.getOrNull()?:0)
-                    val file=runCatching{wm.getWallpaperFile(which)?.use{BitmapFactory.decodeFileDescriptor(it.fileDescriptor)}}.getOrNull()
-                    val native=file?:runCatching{
-                        val m=wm.javaClass.getMethod("getBitmapAsUser",Int::class.javaPrimitiveType,Boolean::class.javaPrimitiveType,Int::class.javaPrimitiveType,Boolean::class.javaPrimitiveType)
-                        m.invoke(wm,user,false,which,false) as? Bitmap
-                    }.getOrNull()?:runCatching{
-                        wm.javaClass.getMethod("getBitmap",Int::class.javaPrimitiveType).invoke(wm,which) as? Bitmap
-                    }.getOrNull()
-                    if(epoch!=generation)return@execute
-                    if(native!=null && !native.isRecycled){
-                        // getWallpaperFile supplies the wallpaper service image, often already cropped.
-                        // Applying an original-image crop again can make the lens visibly misalign.
-                        val crop:Rect?=null
-                        frame=Frame(native,crop,which)
-                        FxModule.log("Automatic wallpaper loaded: ${native.width}x${native.height}, which=$which, crop=$crop")
-                    }else FxModule.log("Wallpaper service did not supply current image; retain stock fingerprint")
+                    if(live!=null || (which==WallpaperManager.FLAG_SYSTEM && wm.wallpaperInfo!=null)){
+                        synchronized(state){if(epoch==generation){frame=null;rendered=null}}
+                        if(changed)notifyChanged()
+                        return@execute
+                    }
+                    if(frame?.let{it.id==id && it.which==which && !it.bitmap.isRecycled}==true)return@execute
+                    val user=runCatching{Process.myUserHandle().javaClass.getMethod("getIdentifier").invoke(Process.myUserHandle()) as Int}.getOrDefault(0)
+                    // Samsung's phone-display flag may be required on some
+                    // firmware. Always request the same lock/system target.
+                    val flags=intArrayOf(which,which or 4)
+                    var native:Bitmap?=null
+                    var source=""
+                    for(flag in flags){
+                        native=runCatching{wm.getWallpaperFile(flag)?.use{BitmapFactory.decodeFileDescriptor(it.fileDescriptor)}}.getOrNull()
+                        if(native!=null){source="file:$flag";break}
+                    }
+                    if(native==null){
+                        runCatching{wm.javaClass.getMethod("forgetLoadedWallpaper").invoke(wm)}
+                        for(flag in flags){
+                            native=runCatching{
+                                wm.javaClass.getMethod("getBitmapAsUser",Int::class.javaPrimitiveType,Boolean::class.javaPrimitiveType,Int::class.javaPrimitiveType,Boolean::class.javaPrimitiveType).invoke(wm,user,false,flag,false) as? Bitmap
+                            }.getOrNull()?:runCatching{
+                                wm.javaClass.getMethod("getBitmap",Int::class.javaPrimitiveType).invoke(wm,flag) as? Bitmap
+                            }.getOrNull()
+                            if(native!=null){source="manager:$flag";break}
+                        }
+                    }
+                    val image=native?.takeUnless{it.isRecycled}
+                    // A change during decode must not publish the stale frame.
+                    if(identity()!=(which to id)){invalidate();return@execute}
+                    if(image!=null){
+                        // Isolate from the framework's mutable/recycled cache.
+                        val safe=image.copy(Bitmap.Config.ARGB_8888,false)?:return@execute
+                        synchronized(state){if(epoch!=generation)return@execute;frame=Frame(safe,which,id)}
+                        FxModule.log("v0.8 wallpaper ready: id=$id which=$which source=$source ${safe.width}x${safe.height}")
+                        notifyChanged()
+                    }else if(changed)FxModule.log("v0.8 no readable wallpaper yet: id=$id which=$which; retrying with stock icon")
                 }catch(t:Throwable){FxModule.log("Automatic wallpaper unavailable",t)}
                 finally{loading.set(false)}
             }
         }
-        return rendered?.bitmap?:frame?.bitmap
+        return (rendered?.bitmap?:frame?.bitmap)?.takeUnless{it.isRecycled}
     }
     fun texture(bitmap:Bitmap,w:Int,h:Int,x:Int,y:Int):BitmapShader{
-        val crop=(if(rendered?.bitmap===bitmap)rendered else frame)?.takeIf{it.bitmap===bitmap}?.crop
-        val cw=crop?.width()?:bitmap.width;val ch=crop?.height()?:bitmap.height
-        val scale=maxOf(w.toFloat()/cw,h.toFloat()/ch)
-        val matrix=Matrix().apply{
-            setScale(scale,scale)
-            postTranslate((w-cw*scale)*0.5f-(crop?.left?:0)*scale-x,(h-ch*scale)*0.5f-(crop?.top?:0)*scale-y)
-        }
+        val scale=maxOf(w.toFloat()/bitmap.width,h.toFloat()/bitmap.height)
+        val matrix=Matrix().apply{setScale(scale,scale);postTranslate((w-bitmap.width*scale)*0.5f-x,(h-bitmap.height*scale)*0.5f-y)}
         return BitmapShader(bitmap,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP).apply{filterMode=BitmapShader.FILTER_MODE_LINEAR;setLocalMatrix(matrix)}
     }
 }
