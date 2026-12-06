@@ -1,2 +1,4 @@
 # FxFx
-Experimental Samsung One UI fingerprint-only visual module. Native authentication is unchanged. GPL-3.0; shader concepts adapted from GlassLayer 1.4.0 (Mahmud0808/GlassLayer). Not device-tested.
+Experimental Samsung One UI fingerprint-only visual module, v0.2.0-alpha. Native authentication remains unchanged. GPL-3.0; shader concepts adapted from GlassLayer 1.4.0 (Mahmud0808/GlassLayer).
+
+Automatic wallpaper mode: no image picker, no exported wallpaper provider, no manual wallpaper file. Uses existing wallpaper service and observes Samsung static lock wallpaper renderer in SystemUI where available. In-memory bitmap only; no screen capture. Static source and crop matching are best effort; dynamic/live compositor refraction and AOD are not implemented. If wallpaper is unavailable the stock icon is retained. The glass is less tinted, with a transparent center and thinner moving rim. The ripple uses SystemUI's UDFPS coordinates when available. Enable in LSPosed, scope SystemUI and Samsung Biometrics, then reboot. Inspect FxFx logs for wallpaper and hook status. Not device-tested.

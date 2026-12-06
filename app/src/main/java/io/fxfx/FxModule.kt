@@ -39,6 +39,7 @@ class FxModule : XposedModule() {
         } catch(t: Throwable) { log("Preferences unavailable; visual changes disabled",t) }
         try {
             if(param.packageName==BIO) installBio(param.classLoader) else installSystemUi(param.classLoader)
+            main.post { app()?.let { registerWallpaperChanges(it) } }
         } catch(t: Throwable) { log("Hook setup failed",t) }
     }
     private fun hook(method: Executable, block: (XposedInterface.Chain)->Any?) {
@@ -64,8 +65,8 @@ class FxModule : XposedModule() {
             }
         }
         for (name in listOf("initSensorLayout","setSensorIcon","showSensorIcon")) after(keyguard,name,::attach)
-        for (name in listOf("initFromBaseWindow","initLayout","addView","showSensorIcon","setSensorIcon")) after(base,name,::attach)
-        after(client,"prepareWindows") { attach(field(it,"mKeyguardWindow")) }
+        for (name in listOf("init","initFromBaseWindow","initLayout","addView","showSensorIcon","setSensorIcon")) after(base,name,::attach)
+        for(name in listOf("prepareWindows","start","showSensorIcon","showIconOnAuthenticationFail")) after(client,name){attach(field(it,"mKeyguardWindow"))}
         after(client,"onCaptureStart") { press(it,true) }
         for(name in listOf("onCaptureComplete","onAuthenticationFailed","onAuthenticationError","onAuthenticationSucceeded","stop","stopImmediate")) after(client,name) { press(it,false) }
         val draw=ImageView::class.java.getDeclaredMethod("onDraw",Canvas::class.java)
@@ -81,15 +82,32 @@ class FxModule : XposedModule() {
         val v=field(field(client,"mKeyguardWindow"),"mAnimationView") as? ImageView ?: return
         main.post { targets[v]?.pressed=down; v.invalidate() }
     }
+    private fun registerWallpaperChanges(ctx:Context){
+        runCatching { ctx.registerReceiver(object:android.content.BroadcastReceiver(){ override fun onReceive(c:Context?,i:android.content.Intent?){WallpaperSource.invalidate(); if(enabled)WallpaperSource.get(ctx,revision);targets.keys.toList().forEach{it.invalidate()} } },android.content.IntentFilter(android.content.Intent.ACTION_WALLPAPER_CHANGED),Context.RECEIVER_EXPORTED) }.onFailure{log("Wallpaper listener unavailable",it)}
+    }
     private fun installSystemUi(loader: ClassLoader) {
+        runCatching {
+            val engine=Class.forName("com.android.systemui.wallpapers.ImageWallpaper\$CanvasEngine",false,loader)
+            engine.declaredMethods.filter{it.name=="drawFrameOnCanvas"}.forEach{method->hook(method){chain->
+                val result=chain.proceed()
+                if(enabled)runCatching{
+                    val w=(field(chain.thisObject,"mWhich") as? Number)?.toInt() ?: (chain.args.firstOrNull() as? Int) ?: 0
+                    val b=chain.args.firstOrNull{it is android.graphics.Bitmap} as? android.graphics.Bitmap
+                    val ctx=call(chain.thisObject,"getDisplayContext") as? Context ?: app()
+                    if(b!=null && ctx!=null && runCatching{ctx.display?.displayId==Display.DEFAULT_DISPLAY}.getOrDefault(false))WallpaperSource.noteRendered(ctx,w,b)
+                }.onFailure{log("Wallpaper source hook failed",it)}
+                result
+            }}
+        }.onFailure{log("Samsung wallpaper renderer hook unavailable",it)}
         val monitor=Class.forName("com.android.keyguard.KeyguardUpdateMonitor",false,loader)
         monitor.declaredMethods.filter { it.name=="onFingerprintAuthenticated" && it.parameterTypes.size==2 }.forEach { m ->
             hook(m) { chain ->
                 // Observe a real success only; never alter arguments, result or keyguard state.
                 val ctx=field(chain.thisObject,"mContext") as? Context ?: app()
                 val eligible=runCatching { enabled && ripple && ctx!=null && ctx.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked==true }.getOrDefault(false)
+                val point=if(eligible) (call(field(chain.thisObject,"mAuthController"),"getUdfpsLocation") as? android.graphics.Point)?.let{PointF(it.x.toFloat(),it.y.toFloat())} else null
                 val result=chain.proceed()
-                if(eligible && ctx!=null) main.post { runCatching { Ripple.play(ctx) }.onFailure { log("Ripple unavailable",it) } }
+                if(eligible && ctx!=null) main.post { runCatching { Ripple.play(ctx,point) }.onFailure { log("Ripple unavailable",it) } }
                 result
             }
         }
@@ -135,7 +153,7 @@ private class Lens {
         val s=shader ?: RuntimeShader(FxShader.SOURCE).also{ shader=it; paint.shader=it }
         val now=SystemClock.uptimeMillis(); val dt=if(previous==0L) 16f else (now-previous).coerceIn(1L,100L).toFloat(); previous=now
         amount+=( (if(pressed)1f else 0f)-amount)*(dt/90f).coerceAtMost(1f)
-        val r=minOf(view.width,view.height)*0.475f
+        val r=minOf(view.width,view.height)*0.46f
         s.setInputShader("wallpaper",WallpaperSource.texture(bitmap,bounds.width(),bounds.height(),pos[0],pos[1]))
         s.setFloatUniform("center",view.width/2f,view.height/2f); s.setFloatUniform("radius",r); s.setFloatUniform("time",(now%600000L)/1000f); s.setFloatUniform("press",amount); s.setFloatUniform("progress",0f); s.setFloatUniform("mode",0f); s.setFloatUniform("extent",1f)
         canvas.drawRect(0f,0f,view.width.toFloat(),view.height.toFloat(),paint)
@@ -147,17 +165,17 @@ private class Lens {
 private object Ripple {
     private var last=0L
     private var current:Wave?=null
-    fun play(context:Context){
+    fun play(context:Context,reported:PointF?){
         val now=SystemClock.uptimeMillis(); if(now-last<650 || !FxModule.enabled || !FxModule.ripple) return
         val bitmap=WallpaperSource.get(context,FxModule.revision) ?: return
         val wm=context.getSystemService(WindowManager::class.java) ?: return
         val bounds=wm.maximumWindowMetrics.bounds
-        val p=sensor(context,bounds.width(),bounds.height()) ?: run{FxModule.log("No reliable UDFPS coordinates; ripple skipped");return}
+        val p=reported?.takeIf{it.x>0 && it.x<bounds.width() && it.y>0 && it.y<bounds.height()} ?: sensor(context,bounds.width(),bounds.height()) ?: run{FxModule.log("No reliable UDFPS coordinates; ripple skipped");return}
         val view=Wave(context,bitmap,p,wm); val params=WindowManager.LayoutParams(-1,-1,2015,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,PixelFormat.TRANSLUCENT).apply { title="FxFxFingerprintRipple"; layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS; fitInsetsTypes=0 }
         current?.finish(); wm.addView(view,params); current=view; last=now; FxModule.log("Fingerprint ripple started at $p")
     }
     private fun sensor(ctx:Context,w:Int,h:Int):PointF? {
-        val display=ctx.display ?: return null
+        val display=ctx.getSystemService(android.hardware.display.DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY) ?: return null
         if(display.rotation!=android.view.Surface.ROTATION_0)return null
         val fm=ctx.getSystemService("fingerprint") ?: return null
         val sensors=FxModule.call(fm,"getSensorPropertiesInternal") as? List<*> ?: return null
@@ -185,7 +203,7 @@ private class Wave(ctx:Context,private val bitmap:android.graphics.Bitmap,privat
         if(ended || !FxModule.enabled || !FxModule.ripple || !canvas.isHardwareAccelerated){finish();return}
         try {
             val now=SystemClock.uptimeMillis(); if(start==0L)start=now
-            val t=(now-start)/280f; if(t>=1f){finish();return}
+            val t=(now-start)/320f; if(t>=1f){finish();return}
             getLocationOnScreen(pos); val b=wm.maximumWindowMetrics.bounds
             val x=point.x-pos[0];val y=point.y-pos[1]
             shader.setInputShader("wallpaper",WallpaperSource.texture(bitmap,b.width(),b.height(),pos[0],pos[1]))
