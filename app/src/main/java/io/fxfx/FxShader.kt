@@ -43,10 +43,30 @@ internal object FxShader {
                 float R=radius*(1.0-0.045*press);
                 float2 local=q/max(R,1.0);
                 float u=length(local);
-                if(u>=1.015)return half4(0.0);
+                if(u>=1.095)return half4(0.0);
                 float mask=1.0-smoothstep(0.991,1.015,u);
                 float2 normal=local/max(u,0.0001);
                 float theta=atan(local.y,local.x+0.00001);
+                // Separate soft luminous halo: not wallpaper replacement.
+                // Two counter-travelling broad glints and a faint warm base.
+                // Frequencies are chosen estimates, independent of flow atlas.
+                float glowPhase=time*2.35;
+                float sweep=pow(clamp(0.5+0.5*cos(theta-glowPhase),0.0,1.0),5.0);
+                float sweep2=pow(clamp(0.5+0.5*cos(theta+glowPhase*0.72+2.6),0.0,1.0),6.0);
+                float shine=clamp(0.18+0.82*sweep+0.60*sweep2,0.0,1.0);
+                float hueGlow=theta*2.0-glowPhase*0.7;
+                float3 spectrum=0.5+0.5*cos(hueGlow+float3(0.0,4.1887902,2.0943951));
+                float3 haloColor=mix(float3(1.0,0.68,0.25),spectrum,0.48*shine);
+                haloColor=mix(haloColor,float3(1.0,0.95,0.82),0.28*sweep);
+                float gd=(u-1.012)/0.032;
+                float gd2=(u-1.035)/0.050;
+                float haloAlpha=(0.16+0.30*shine)*exp(-gd*gd)
+                              + (0.035+0.09*shine)*exp(-gd2*gd2);
+                haloAlpha*=1.0-smoothstep(1.063,1.095,u);
+                haloAlpha=clamp(haloAlpha,0.0,0.60);
+                // Outside the lens, composite light over the actual screen,
+                // never sample the cached wallpaper into the halo.
+                if(u>=1.015)return half4(half3(haloColor*haloAlpha),half(haloAlpha));
                 float f=8.0-abs(mod(time/0.3,16.0)-8.0);
                 float frame0=floor(f);
                 float frame1=min(8.0,frame0+1.0);
@@ -90,7 +110,14 @@ internal object FxShader {
                 float3 light=mix(float3(0.97,0.77,0.36),rainbow,0.60*gleam);
                 glass=mix(glass,light,rim*(0.40+0.30*gleam));
                 glass+=rim*gleam*float3(0.12,0.13,0.15);
-                return half4(half3(clamp(glass,0.0,1.0)*mask),half(mask));
+                // Moving, softened blue-white caustic inside the rim.
+                float cd=(u-(0.970+0.006*sin(theta*2.0-glowPhase)))/0.018;
+                float innerLight=exp(-cd*cd)*(0.12+0.34*shine);
+                glass=mix(glass,mix(float3(0.20,0.64,1.0),float3(1.0,0.96,0.84),sweep),innerLight);
+                // Composite the lens over its halo, in premultiplied form.
+                float alpha=mask+haloAlpha*(1.0-mask);
+                float3 rgb=clamp(glass,0.0,1.0)*mask+haloColor*haloAlpha*(1.0-mask);
+                return half4(half3(rgb),half(alpha));
             }
             // Reference wave: broad curved wallpaper refraction and rainbow
             // shoulders travel out from the sensor, then fade at the edges.

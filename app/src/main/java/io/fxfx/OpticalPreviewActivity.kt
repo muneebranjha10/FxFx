@@ -52,7 +52,7 @@ class OpticalPreviewActivity:Activity(){
             effect.setFloatUniform("time",((SystemClock.uptimeMillis()-start)%600000L)/1000f)
             effect.setFloatUniform("press",0f);effect.setFloatUniform("progress",0f);effect.setFloatUniform("mode",0f);effect.setFloatUniform("extent",1f)
             paint.shader=effect
-            if(canvas.isHardwareAccelerated)canvas.drawRect(x-r*1.05f,y-r*1.05f,x+r*1.05f,y+r*1.05f,paint)
+            if(canvas.isHardwareAccelerated)canvas.drawRect(x-r*1.095f,y-r*1.095f,x+r*1.095f,y+r*1.095f,paint)
             canvas.drawText("FxFx • optical motion test",16f,text.textSize*2f,text)
             val elapsed=SystemClock.uptimeMillis()-waveStart
             if(waveStart!=0L && elapsed<480L && canvas.isHardwareAccelerated){
