@@ -32,7 +32,7 @@ class FxModule : XposedModule() {
     override fun onPackageReady(param: PackageReadyParam) {
         if (!param.isFirstPackage || param.packageName !in SCOPES || (process!=null && process!=param.packageName)) return
         if (installed) return
-        installed=true; logger=this; log("FxFx v0.8 process=$process package=${param.packageName}")
+        installed=true; logger=this; log("FxFx v0.9 process=$process package=${param.packageName}")
         try {
             prefs=getRemotePreferences("fxfx")
             reload(); prefs?.registerOnSharedPreferenceChangeListener(listener)
@@ -228,7 +228,7 @@ private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.On
         hostRef=java.lang.ref.WeakReference(host)
         host.overlay.add(this)
         attached=true
-        FxModule.log("v0.8 overlay installed: ${host.javaClass.simpleName}, icon ${v.javaClass.simpleName}")
+        FxModule.log("v0.9 overlay installed: ${host.javaClass.simpleName}, icon ${v.javaClass.simpleName}")
         refresh()
     }
     private fun remove(){
@@ -273,7 +273,7 @@ private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.On
             refresh()
             return false
         }
-        if(!stockSuppressedLogged){stockSuppressedLogged=true;FxModule.log("v0.8 confirmed custom lens replacing native icon draw")}
+        if(!stockSuppressedLogged){stockSuppressedLogged=true;FxModule.log("v0.9 confirmed custom lens replacing native icon draw")}
         return true
     }
     override fun draw(canvas:Canvas){
@@ -284,7 +284,7 @@ private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.On
             val bitmap=WallpaperSource.get(v.context,FxModule.revision)
             if(bitmap==null || bitmap.isRecycled){
                 lastGood=0L
-                if(!waitingLogged){waitingLogged=true;FxModule.log("v0.8 waiting for automatic wallpaper; stock icon retained")}
+                if(!waitingLogged){waitingLogged=true;FxModule.log("v0.9 waiting for automatic wallpaper; stock icon retained")}
                 v.invalidate();schedule(250);return
             }
             val screen=v.context.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds ?: return
@@ -311,9 +311,9 @@ private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.On
             val first=lastGood==0L
             lastGood=now
             if(first)v.invalidate()
-            if(!sourceLogged){sourceLogged=true;FxModule.log("v0.8 optical overlay active: screen=${screen.width()}x${screen.height()}, host=${h.width}x${h.height}, icon=${v.width}x${v.height}, radius=$r, wallpaper=${bitmap.width}x${bitmap.height}")}
+            if(!sourceLogged){sourceLogged=true;FxModule.log("v0.9 optical overlay active: screen=${screen.width()}x${screen.height()}, host=${h.width}x${h.height}, icon=${v.width}x${v.height}, radius=$r, wallpaper=${bitmap.width}x${bitmap.height}")}
             schedule(0)
-        }catch(t:Throwable){FxModule.log("v0.8 optical overlay failed; stock restored",t);lastGood=0L;failed=true;v.invalidate();h.post{remove()}}
+        }catch(t:Throwable){FxModule.log("v0.9 optical overlay failed; stock restored",t);lastGood=0L;failed=true;v.invalidate();h.post{remove()}}
     }
     override fun setAlpha(alpha:Int){paint.alpha=alpha}
     override fun setColorFilter(filter:android.graphics.ColorFilter?){paint.colorFilter=filter}

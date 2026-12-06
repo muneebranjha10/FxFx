@@ -34,44 +34,50 @@ internal object FxShader {
                 float band = clamp(1.0+d/max(edge,1.0),0.0,1.0);
                 float bend = band*band*band;
 
-                // Advect the wallpaper itself in a coherent rotating field.
-                // A broad continuously changing phase moves the central moss
-                // detail, with a steep shear toward the stationary circular rim.
-                float phi = time*1.85;
-                float2 pivot = 0.075*float2(cos(phi*0.71),sin(phi*0.71));
-                float2 v = local-pivot;
-                float z = length(v);
-                float core = 1.0-smoothstep(0.43,0.91,u);
-                float turn = core*(0.62*sin(phi) + 0.32*sin(z*9.5-phi*1.2) + 0.88*(1.0-clamp(z,0.0,1.0)));
-                float cs = cos(turn), sn = sin(turn);
-                float2 rotated = float2(v.x*cs-v.y*sn,v.x*sn+v.y*cs)+pivot;
-                // Blend sample positions, not colors; no double image/blur.
-                float2 flowing = mix(local,rotated, smoothstep(0.0,0.20,core));
+                // Differential rotation makes wallpaper lines curl around the
+                // centre, rather than translating or spinning the whole lens.
+                float phi = time*2.15;
+                float core = 1.0-smoothstep(0.52,0.98,u);
+                float phase = u*15.0-phi*1.65;
+                float twist = core*(2.45*(1.0-u)+0.68*sin(phi-u*5.5)
+                                  +0.34*sin(phase+2.0*theta));
+                float cs = cos(twist), sn = sin(twist);
+                float2 turned = float2(local.x*cs-local.y*sn,local.x*sn+local.y*cs);
+                // Radial crests propagate from centre toward glass shoulder;
+                // radial coordinate stays positive and continuous at centre.
+                float envelope = smoothstep(0.0,0.16,u)*(1.0-smoothstep(0.72,0.98,u));
+                float radial = 1.0+envelope*(0.15*sin(phase+theta*1.5)
+                             +0.055*sin(u*25.0-phi*2.3-theta*2.0));
+                float2 flowing = turned*radial;
                 float2 tangent = float2(-normal.y,normal.x);
-                float pulse = sin(u*13.0-phi*2.0+theta*2.0);
-                float envelope = smoothstep(0.0,0.18,u)*(1.0-smoothstep(0.74,0.98,u));
-                flowing += envelope*(normal*0.125*pulse+tangent*0.135*cos(u*13.0-phi*2.0+theta*2.0));
+                flowing += tangent*0.055*envelope*cos(phase+theta*2.0);
                 float2 coord = center+drift+R*flowing;
-                // Preserve the original GlassLayer cubic refraction profile.
-                float2 offset = -normal * edge * 1.12 * bend;
-                float dispersion = 0.24;
+
+                // GlassLayer-style cubic refraction. Animate the RGB split
+                // along the rim as the optical crest passes, not the aperture.
+                float chromaPhase = theta*3.0-phi*1.25;
+                float dispersion = 0.22+0.12*(0.5+0.5*cos(chromaPhase));
+                float2 offset = -normal*edge*1.12*bend;
                 float3 glass = float3(wallpaper.eval(coord+offset*(1.0+dispersion)).r,
                                       wallpaper.eval(coord+offset).g,
                                       wallpaper.eval(coord+offset*(1.0-dispersion)).b);
-
-                // Dark curved shoulder and narrow blue caustic visible in
-                // the supplied closeups. Broad edge is sampled texture,
-                // not an opaque painted ring.
                 float shoulder = smoothstep(0.81,0.945,u)*(1.0-smoothstep(0.955,0.985,u));
                 float caustic = smoothstep(0.91,0.967,u)*(1.0-smoothstep(0.973,0.993,u));
-                float rim = smoothstep(0.965,0.985,u)*(1.0-smoothstep(0.99,1.0,u));
+                float rim = smoothstep(0.963,0.985,u)*(1.0-smoothstep(0.991,1.0,u));
                 float light = clamp(dot(normal,normalize(float2(-0.5,-0.85))),0.0,1.0);
                 float shade = clamp(dot(normal,normalize(float2(0.5,0.85))),0.0,1.0);
-                float shimmer = 0.85+0.15*sin(theta*2.0-phi);
                 glass *= 1.0-shoulder*(0.24+0.12*shade);
-                glass = mix(glass,float3(0.055,0.27,0.50),caustic*(0.27+0.15*light)*shimmer);
-                glass += rim*shimmer*(float3(0.20,0.51,0.79)*(0.55+0.45*light)
-                                     +float3(0.59,0.30,0.04)*shade)*0.46;
+                glass = mix(glass,float3(0.055,0.27,0.50),caustic*(0.25+0.15*light));
+                // Thin iridescent arc travelling around the circumference.
+                // Continuous spectrum, no visible seam at atan's wrap point.
+                float hue = theta*2.0-phi*1.20+0.45*sin(theta*3.0+phi);
+                float3 spectrum = 0.5+0.5*cos(hue+float3(0.0,4.1887902,2.0943951));
+                float arc = pow(0.5+0.5*cos(theta-phi*0.75),5.0);
+                float secondary = pow(0.5+0.5*cos(theta+phi*0.54+2.2),7.0);
+                float shine = clamp(0.20+0.72*arc+0.45*secondary,0.0,1.0);
+                glass += rim*(float3(0.14,0.42,0.69)*(0.55+0.45*light))*0.37;
+                glass = mix(glass,spectrum,rim*shine*0.68);
+                glass += rim*shine*float3(0.12,0.12,0.12);
                 return half4(half3(clamp(glass,0.0,1.0)*mask),half(mask));
             }
             float t = clamp(progress,0.0,1.0);
