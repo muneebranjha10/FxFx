@@ -37,8 +37,9 @@ internal object FxShader {
                 // .75 -> .71-.73, .85 -> .85, .90 -> .93.
                 // Smooth fit to magnified centre and outward glass shoulder.
                 float phase = time*2.08;
-                float compression = 0.42*exp(-5.2*u*u);
-                float squeeze = 0.056*exp(-pow((u-0.40)/0.18,2.0))
+                float compression = 0.47*exp(-5.2*u*u);
+                float k = (u-0.40)/0.18;
+                float squeeze = 0.056*exp(-k*k)
                               *(0.5+0.5*cos(phase+u*1.6));
                 float shoulder = smoothstep(0.82,0.98,u);
                 float radial = max(0.0,u*(1.0-compression)-squeeze+0.085*shoulder);
@@ -51,13 +52,16 @@ internal object FxShader {
                             *sin(phase-1.7*u);
                 float bend = 0.20*exp(-7.0*u*u)*sin(phase-3.5*u+theta)
                             *smoothstep(0.0,0.18,u);
-                float rot = twist+bend;
+                float rot = twist+bend+0.38*(1.0-smoothstep(0.0,0.82,u))*sin(phase*1.35-u*9.0);
                 float cs = cos(rot), sn = sin(rot);
                 float2 dir = float2(normal.x*cs-normal.y*sn,normal.x*sn+normal.y*cs);
                 // Modest rotating centre shift. Do not wobble the aperture.
                 float core = 1.0-smoothstep(0.10,0.65,u);
                 float2 drift = 0.020*core*float2(cos(phase),sin(phase));
-                float2 samplePoint = center+R*(dir*radial+drift);
+                float2 tangent = float2(-normal.y,normal.x);
+                float travel = sin(u*14.0-phase*2.15+theta*2.0);
+                float flow = smoothstep(0.04,0.22,u)*(1.0-smoothstep(0.70,0.95,u));
+                float2 samplePoint = center+R*(dir*radial+drift+flow*(0.050*normal*travel+0.070*tangent*cos(u*14.0-phase*2.15+theta*2.0)));
                 // Narrow chromatic caustic. The reference rim is only a few
                 // percent of lens radius, not a wide animated rainbow band.
                 float rgb = 0.0015+0.037*shoulder*shoulder;
@@ -82,23 +86,29 @@ internal object FxShader {
                 float hue = theta*2.0-phase*0.85;
                 float3 rainbow = 0.5+0.5*cos(hue+float3(0.0,4.1887902,2.0943951));
                 float arc = pow(0.5+0.5*cos(theta-phase*0.72),4.0);
-                float3 glint = mix(float3(0.97,0.77,0.37),rainbow,0.44*arc);
+                float3 glint = mix(float3(0.97,0.77,0.37),rainbow,0.78*arc);
                 glass = mix(glass,glint,outer*(0.36+0.27*arc));
                 glass += blue*float3(0.035,0.08,0.13)*light;
                 return half4(half3(clamp(glass,0.0,1.0)*mask),half(mask));
             }
+            // Reference wave: broad curved wallpaper refraction and rainbow
+            // shoulders travel out from the sensor, then fade at the edges.
             float t = clamp(progress,0.0,1.0);
-            float wave = radius + extent*(1.0-pow(1.0-t,1.65));
-            float band = max(radius*0.7,extent*0.12);
+            float wave = radius + extent*(0.07*t+0.93*(1.0-pow(1.0-t,1.55)));
+            float band = max(radius*0.9,extent*0.145);
             float x = (r-wave)/band;
-            float envelope = exp(-x*x*2.2);
-            float tail = exp(-pow((r-wave+band*0.9)/band,2.0)*2.6)*0.45;
-            float fade = 1.0-smoothstep(0.45,1.0,t);
-            float displacement = (sin(x*2.8)*envelope+tail)*radius*1.30*fade;
-            float chroma = envelope*radius*0.37*fade;
-            float2 s = p+n*displacement;
-            float3 bent = float3(wallpaper.eval(s+n*chroma).r,wallpaper.eval(s).g,wallpaper.eval(s-n*chroma).b);
-            float coverage = clamp((envelope+tail)*fade,0.0,1.0)*smoothstep(0.0,0.07,t);
+            float crest = exp(-x*x*2.0);
+            float k = x+0.72;
+            float tail = exp(-k*k*2.4);
+            float fade = 1.0-smoothstep(0.64,1.0,t);
+            float onset = smoothstep(0.0,0.075,t);
+            float shift = (sin(x*2.65)*crest+0.44*tail)*radius*1.65*fade;
+            float dispersion = crest*radius*0.58*fade;
+            float2 s = p+n*shift;
+            float3 bent = float3(wallpaper.eval(s+n*dispersion).r,
+                                 wallpaper.eval(s).g,
+                                 wallpaper.eval(s-n*dispersion).b);
+            float coverage = clamp(crest+tail*0.54,0.0,1.0)*fade*onset;
             return half4(half3(clamp(bent,0.0,1.0)*coverage),half(coverage));
         }
     """

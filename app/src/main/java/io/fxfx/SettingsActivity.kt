@@ -27,7 +27,7 @@ class SettingsActivity:Activity(){
         super.onCreate(savedInstanceState)
         File(filesDir,"wallpaper.jpg").delete(); File(filesDir,"wallpaper.tmp").delete()
         val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(32,48,32,32)}
-        layout.addView(TextView(this).apply{text="FxFx — Fingerprint v0.10";textSize=25f})
+        layout.addView(TextView(this).apply{text="FxFx — Fingerprint v0.11";textSize=25f})
         status=TextView(this);layout.addView(status)
         master=Switch(this).apply{text="Liquid-glass fingerprint";isEnabled=false};layout.addView(master)
         ripple=Switch(this).apply{text="Fingerprint success shockwave";isEnabled=false};layout.addView(ripple)

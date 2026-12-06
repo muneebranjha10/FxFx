@@ -32,7 +32,7 @@ internal object WallpaperSource {
     private fun notifyChanged(){runCatching{callback?.invoke()}}
     fun invalidate(){
         synchronized(state){generation++;frame=null;rendered=null;lastRendererInput=null;attemptedAt=-60000L;lastId=-2;lastWhich=0}
-        FxModule.log("v0.8 wallpaper invalidated; fresh source requested")
+        FxModule.log("v0.11 wallpaper invalidated; fresh source requested")
         notifyChanged()
     }
     fun noteRendered(context:Context,which:Int,source:Bitmap){
@@ -113,9 +113,9 @@ internal object WallpaperSource {
                         // Isolate from the framework's mutable/recycled cache.
                         val safe=image.copy(Bitmap.Config.ARGB_8888,false)?:return@execute
                         synchronized(state){if(epoch!=generation)return@execute;frame=Frame(safe,which,id)}
-                        FxModule.log("v0.8 wallpaper ready: id=$id which=$which source=$source ${safe.width}x${safe.height}")
+                        FxModule.log("v0.11 wallpaper ready: id=$id which=$which source=$source ${safe.width}x${safe.height}")
                         notifyChanged()
-                    }else if(changed)FxModule.log("v0.8 no readable wallpaper yet: id=$id which=$which; retrying with stock icon")
+                    }else if(changed)FxModule.log("v0.11 no readable wallpaper yet: id=$id which=$which; retrying with stock icon")
                 }catch(t:Throwable){FxModule.log("Automatic wallpaper unavailable",t)}
                 finally{loading.set(false)}
             }

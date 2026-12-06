@@ -26,6 +26,12 @@ class OpticalPreviewActivity:Activity(){
         private val effect=RuntimeShader(FxShader.SOURCE)
         private var texture:Bitmap?=null
         private val start=SystemClock.uptimeMillis()
+        private var waveStart=0L
+        override fun onTouchEvent(event:android.view.MotionEvent):Boolean {
+            if(event.actionMasked==android.view.MotionEvent.ACTION_UP){waveStart=SystemClock.uptimeMillis();invalidate();performClick()}
+            return true
+        }
+        override fun performClick():Boolean{super.performClick();return true}
         override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){
             if(w<=0||h<=0)return
             val b=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
@@ -48,7 +54,14 @@ class OpticalPreviewActivity:Activity(){
             paint.shader=effect
             if(canvas.isHardwareAccelerated)canvas.drawRect(x-r*1.05f,y-r*1.05f,x+r*1.05f,y+r*1.05f,paint)
             canvas.drawText("FxFx • optical motion test",16f,text.textSize*2f,text)
-            canvas.drawText("Grid lines should visibly curl inside the glass.",16f,text.textSize*4f,text)
+            val elapsed=SystemClock.uptimeMillis()-waveStart
+            if(waveStart!=0L && elapsed<480L && canvas.isHardwareAccelerated){
+                effect.setFloatUniform("progress",elapsed/480f)
+                effect.setFloatUniform("mode",1f)
+                effect.setFloatUniform("extent",kotlin.math.hypot(maxOf(x,width-x),maxOf(y,height-y)))
+                canvas.drawRect(0f,0f,width.toFloat(),height.toFloat(),paint)
+            }
+            canvas.drawText("Tap to test the rainbow unlock wave.",16f,text.textSize*4f,text)
             postInvalidateOnAnimation()
         }
     }

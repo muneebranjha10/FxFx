@@ -32,7 +32,7 @@ class FxModule : XposedModule() {
     override fun onPackageReady(param: PackageReadyParam) {
         if (!param.isFirstPackage || param.packageName !in SCOPES || (process!=null && process!=param.packageName)) return
         if (installed) return
-        installed=true; logger=this; log("FxFx v0.10 process=$process package=${param.packageName}")
+        installed=true; logger=this; log("FxFx v0.11 process=$process package=${param.packageName}")
         try {
             prefs=getRemotePreferences("fxfx")
             reload(); prefs?.registerOnSharedPreferenceChangeListener(listener)
@@ -196,129 +196,67 @@ class FxModule : XposedModule() {
     }
 }
 
-// Draw in the existing biometric window's parent overlay, independent of
-// Lottie's drawable size. No new window, input interception or auth changes.
-private class Lens(view:ImageView):android.graphics.drawable.Drawable(), View.OnAttachStateChangeListener {
+// Draw atomically in the existing keyguard icon's canvas. Never skip
+// the native draw because of a previous frame. No overlay lifecycle or
+// authentication changes; unavailable texture or shader => native icon.
+private class Lens(view:ImageView):View.OnAttachStateChangeListener {
     private val ref=java.lang.ref.WeakReference(view)
-    private var hostRef:java.lang.ref.WeakReference<View>?=null
-    private var attached=false
-    private var failed=false
     var pressed=false
     private var amount=0f
     private var previous=0L
-    private var lastGood=0L
-    private var sourceLogged=false
-    private var stockSuppressedLogged=false
-    private var waitingLogged=false
+    private var firstFrame=0L
     private var shader:RuntimeShader?=null
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val pos=IntArray(2)
-    private val hostPos=IntArray(2)
     private var cachedBitmap:android.graphics.Bitmap?=null
     private var cachedTransform=""
-    private var scheduled=false
-    private val next=Runnable { scheduled=false; refresh() }
-    init { view.addOnAttachStateChangeListener(this) }
-    fun install(){
-        val v=ref.get()?:return
-        if(!v.isAttachedToWindow)return
-        val host=(v.parent as? View)?:v
-        if(attached && hostRef?.get()===host){refresh();return}
-        remove()
-        hostRef=java.lang.ref.WeakReference(host)
-        host.overlay.add(this)
-        attached=true
-        FxModule.log("v0.10 overlay installed: ${host.javaClass.simpleName}, icon ${v.javaClass.simpleName}")
-        refresh()
-    }
-    private fun remove(){
-        val host=hostRef?.get()
-        host?.removeCallbacks(next)
-        if(attached)host?.overlay?.remove(this)
-        attached=false;scheduled=false;lastGood=0L;hostRef=null
-    }
-    override fun onViewAttachedToWindow(v:View){install()}
-    override fun onViewDetachedFromWindow(v:View){remove()}
-    fun disable(){failed=true;lastGood=0L;remove();ref.get()?.invalidate()}
-    private fun eligible(v:View)= !failed && FxModule.enabled && v.isAttachedToWindow && v.isShown && v.alpha>0.01f && v.width>=8 && v.height>=8 && v.display?.state==Display.STATE_ON && v.context.getSystemService(PowerManager::class.java)?.isInteractive==true
-    fun wallpaperChanged(){
-        cachedBitmap=null;cachedTransform="";lastGood=0L;waitingLogged=false;sourceLogged=false;stockSuppressedLogged=false
-        val v=ref.get()?:return
-        if(!failed && v.isAttachedToWindow){install();refresh()}
-        v.invalidate()
-    }
-    fun refresh(){
-        val v=ref.get()?:return
-        val h=hostRef?.get()?:return
-        if(!attached)return
-        setBounds(0,0,h.width,h.height)
-        invalidateSelf()
-        h.invalidate()
-        if(!eligible(v)){lastGood=0L;v.invalidate()}else if(!scheduled){schedule(32)}
-    }
-    private fun schedule(delay:Long){
-        val h=hostRef?.get()?:return
-        if(scheduled||!attached)return
-        scheduled=true
-        if(delay<=0)h.postOnAnimation(next)else h.postDelayed(next,delay)
-    }
+    private var retryAt=0L
+    private var reported=false
+    private var missing=false
+    init{view.addOnAttachStateChangeListener(this)}
+    fun install(){refresh()}
+    override fun onViewAttachedToWindow(v:View){wallpaperChanged()}
+    override fun onViewDetachedFromWindow(v:View){previous=0L;firstFrame=0L;cachedBitmap=null;cachedTransform=""}
+    fun disable(){shader=null;paint.shader=null;cachedBitmap=null;cachedTransform="";retryAt=SystemClock.uptimeMillis()+1200L;ref.get()?.postInvalidateDelayed(1250)}
+    fun wallpaperChanged(){cachedBitmap=null;cachedTransform="";retryAt=0L;missing=false;reported=false;refresh()}
+    fun refresh(){ref.get()?.invalidate()}
     fun replaceStock(canvas:Canvas):Boolean{
         val v=ref.get()?:return false
-        if(!attached && !failed)install()
-        if(!eligible(v)||!canvas.isHardwareAccelerated)return false
-        if(WallpaperSource.get(v.context,FxModule.revision)==null){lastGood=0L;refresh();return false}
-        // Suppress stock drawing only after the independent optical layer has
-        // successfully rendered a recent frame. Failure restores stock.
-        if(lastGood==0L || SystemClock.uptimeMillis()-lastGood>200L){
-            refresh()
-            return false
-        }
-        if(!stockSuppressedLogged){stockSuppressedLogged=true;FxModule.log("v0.10 confirmed custom lens replacing native icon draw")}
-        return true
-    }
-    override fun draw(canvas:Canvas){
-        val v=ref.get()?:return
-        val h=hostRef?.get()?:return
-        if(!eligible(v)||!canvas.isHardwareAccelerated){lastGood=0L;return}
+        if(!FxModule.enabled || !v.isAttachedToWindow || !v.isShown || v.width<8 || v.height<8 ||
+            v.display?.state!=Display.STATE_ON || !canvas.isHardwareAccelerated ||
+            v.context.getSystemService(PowerManager::class.java)?.isInteractive!=true)return false
+        val now=SystemClock.uptimeMillis()
+        if(now<retryAt){v.postInvalidateDelayed((retryAt-now).coerceAtLeast(16L));return false}
         try{
             val bitmap=WallpaperSource.get(v.context,FxModule.revision)
             if(bitmap==null || bitmap.isRecycled){
-                lastGood=0L
-                if(!waitingLogged){waitingLogged=true;FxModule.log("v0.10 waiting for automatic wallpaper; stock icon retained")}
-                v.invalidate();schedule(250);return
+                if(!missing){missing=true;FxModule.log("v0.11 wallpaper unavailable; native draw preserved")}
+                v.postInvalidateDelayed(200);return false
             }
-            val screen=v.context.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds ?: return
-            v.getLocationOnScreen(pos);h.getLocationOnScreen(hostPos)
-            val x=pos[0]-hostPos[0]+v.width/2f
-            val y=pos[1]-hostPos[1]+v.height/2f
-            val available=minOf(x,y,h.width-x,h.height-y)
-            val r=minOf(screen.width()*0.098f,available/1.055f)
-            if(r<4f){lastGood=0L;v.invalidate();return}
+            val screen=v.context.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds?:return false
+            v.getLocationOnScreen(pos)
+            val r=minOf(screen.width()*0.098f,minOf(v.width,v.height)*0.48f)
+            if(r<4f)return false
+            val x=v.width/2f;val y=v.height/2f
             val s=shader?:RuntimeShader(FxShader.SOURCE).also{shader=it;paint.shader=it}
-            val transform="${screen.width()},${screen.height()},${hostPos[0]},${hostPos[1]}"
+            val transform="${screen.width()},${screen.height()},${pos[0]},${pos[1]}"
             if(cachedBitmap!==bitmap||cachedTransform!=transform){
-                s.setInputShader("wallpaper",WallpaperSource.texture(bitmap,screen.width(),screen.height(),hostPos[0],hostPos[1]))
+                s.setInputShader("wallpaper",WallpaperSource.texture(bitmap,screen.width(),screen.height(),pos[0],pos[1]))
                 cachedBitmap=bitmap;cachedTransform=transform
             }
-            val now=SystemClock.uptimeMillis()
             val dt=if(previous==0L)16f else (now-previous).coerceIn(1L,100L).toFloat()
+            if(firstFrame==0L || now-previous>800L)firstFrame=now
             previous=now
             amount+=((if(pressed)1f else 0f)-amount)*(dt/90f).coerceAtMost(1f)
             s.setFloatUniform("center",x,y);s.setFloatUniform("radius",r)
-            s.setFloatUniform("time",(now%600000L)/1000f);s.setFloatUniform("press",amount)
+            s.setFloatUniform("time",((now-firstFrame)%600000L)/1000f);s.setFloatUniform("press",amount)
             s.setFloatUniform("progress",0f);s.setFloatUniform("mode",0f);s.setFloatUniform("extent",1f)
-            canvas.drawRect(x-r*1.05f,y-r*1.05f,x+r*1.05f,y+r*1.05f,paint)
-            val first=lastGood==0L
-            lastGood=now
-            if(first)v.invalidate()
-            if(!sourceLogged){sourceLogged=true;FxModule.log("v0.10 optical overlay active: screen=${screen.width()}x${screen.height()}, host=${h.width}x${h.height}, icon=${v.width}x${v.height}, radius=$r, wallpaper=${bitmap.width}x${bitmap.height}")}
-            schedule(0)
-        }catch(t:Throwable){FxModule.log("v0.10 optical overlay failed; stock restored",t);lastGood=0L;failed=true;v.invalidate();h.post{remove()}}
+            canvas.drawRect(x-r,y-r,x+r,y+r,paint)
+            if(!reported){reported=true;FxModule.log("v0.11 atomic lens drawn: icon=${v.width}x${v.height}, position=${pos[0]},${pos[1]}, radius=$r, wallpaper=${bitmap.width}x${bitmap.height}")}
+            v.postInvalidateOnAnimation()
+            return true
+        }catch(t:Throwable){FxModule.log("v0.11 draw failed; native icon preserved; retry scheduled",t);disable();return false}
     }
-    override fun setAlpha(alpha:Int){paint.alpha=alpha}
-    override fun setColorFilter(filter:android.graphics.ColorFilter?){paint.colorFilter=filter}
-    @Suppress("DEPRECATION")
-    override fun getOpacity()=PixelFormat.TRANSLUCENT
 }
 
 private object Ripple {
@@ -355,14 +293,14 @@ private class Wave(ctx:Context,private val bitmap:android.graphics.Bitmap,privat
     private var ended=false
     private val pos=IntArray(2)
     private val timeout=Runnable{finish()}
-    override fun onAttachedToWindow(){super.onAttachedToWindow();postDelayed(timeout,650)}
+    override fun onAttachedToWindow(){super.onAttachedToWindow();postDelayed(timeout,850)}
     override fun onDetachedFromWindow(){removeCallbacks(timeout);super.onDetachedFromWindow()}
     fun finish(){if(ended)return;ended=true;removeCallbacks(timeout);post{runCatching{if(isAttachedToWindow)wm.removeViewImmediate(this)}}}
     override fun onDraw(canvas:Canvas){
         if(ended || !FxModule.enabled || !FxModule.ripple || !canvas.isHardwareAccelerated){finish();return}
         try {
             val now=SystemClock.uptimeMillis(); if(start==0L)start=now
-            val t=(now-start)/320f; if(t>=1f){finish();return}
+            val t=(now-start)/480f; if(t>=1f){finish();return}
             getLocationOnScreen(pos); val b=wm.maximumWindowMetrics.bounds
             val x=point.x-pos[0];val y=point.y-pos[1]
             shader.setInputShader("wallpaper",WallpaperSource.texture(bitmap,b.width(),b.height(),pos[0],pos[1]))
