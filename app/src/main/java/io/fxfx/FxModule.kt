@@ -91,7 +91,7 @@ class FxModule : XposedModule() {
             engine.declaredMethods.filter{it.name=="drawFrameOnCanvas"}.forEach{method->hook(method){chain->
                 val result=chain.proceed()
                 if(enabled)runCatching{
-                    val w=(field(chain.thisObject,"mWhich") as? Number)?.toInt() ?: (chain.args.firstOrNull() as? Int) ?: 0
+                    val w=(chain.args.firstOrNull() as? Int) ?: (call(chain.thisObject,"getWallpaperFlags") as? Int) ?: (field(chain.thisObject,"mWhich") as? Number)?.toInt() ?: 0
                     val b=chain.args.firstOrNull{it is android.graphics.Bitmap} as? android.graphics.Bitmap
                     val ctx=call(chain.thisObject,"getDisplayContext") as? Context ?: app()
                     if(b!=null && ctx!=null && runCatching{ctx.display?.displayId==Display.DEFAULT_DISPLAY}.getOrDefault(false))WallpaperSource.noteRendered(ctx,w,b)
@@ -129,7 +129,7 @@ class FxModule : XposedModule() {
         @Volatile internal var revision=0L
         private val listener=SharedPreferences.OnSharedPreferenceChangeListener { _,_->reload(); main.post { targets.keys.toList().forEach { it.invalidate() }; app()?.let { if(enabled) WallpaperSource.get(it,revision) } } }
         private fun reload() { runCatching { enabled=prefs?.getBoolean("enabled",false) ?: false; ripple=prefs?.getBoolean("ripple",true) ?: true; revision=prefs?.getLong("wallpaper_revision",0L) ?: 0L }.onFailure { enabled=false } }
-        internal fun log(s: String,t: Throwable?=null) { try { if(t==null) logger?.log(Log.INFO,"FxFx",s) else logger?.log(Log.ERROR,"FxFx",s,t) } catch(_:Throwable){} }
+        internal fun log(s: String,t: Throwable?=null) { if(t==null) Log.i("FxFx",s) else Log.e("FxFx",s,t); try { if(t==null) logger?.log(Log.INFO,"FxFx",s) else logger?.log(Log.ERROR,"FxFx",s,t) } catch(_:Throwable){} }
         internal fun field(obj:Any?,name:String):Any? { var c=obj?.javaClass; while(c!=null){ val type=c; try{return type.getDeclaredField(name).apply{isAccessible=true}.get(obj)}catch(_:NoSuchFieldException){c=type.superclass}catch(_:Throwable){return null} }; return null }
         internal fun call(obj:Any?,name:String):Any? { if(obj==null)return null; return runCatching { obj.javaClass.methods.first{it.name==name && it.parameterCount==0}.apply{isAccessible=true}.invoke(obj) }.getOrNull() }
         internal fun app():Application?=runCatching { Class.forName("android.app.ActivityThread").getMethod("currentApplication").invoke(null) as? Application }.getOrNull()
@@ -141,6 +141,7 @@ private class Lens {
     var pressed=false
     private var amount=0f
     private var previous=0L
+    private var loggedSource=false
     private var shader:RuntimeShader?=null
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val pos=IntArray(2)
@@ -154,6 +155,7 @@ private class Lens {
         val now=SystemClock.uptimeMillis(); val dt=if(previous==0L) 16f else (now-previous).coerceIn(1L,100L).toFloat(); previous=now
         amount+=( (if(pressed)1f else 0f)-amount)*(dt/90f).coerceAtMost(1f)
         val r=minOf(view.width,view.height)*0.46f
+        if(!loggedSource){loggedSource=true;FxModule.log("Optical lens active: screen=${bounds.width()}x${bounds.height()}, sensor view=${view.width}x${view.height}, position=${pos[0]},${pos[1]}, wallpaper=${bitmap.width}x${bitmap.height}")}
         s.setInputShader("wallpaper",WallpaperSource.texture(bitmap,bounds.width(),bounds.height(),pos[0],pos[1]))
         s.setFloatUniform("center",view.width/2f,view.height/2f); s.setFloatUniform("radius",r); s.setFloatUniform("time",(now%600000L)/1000f); s.setFloatUniform("press",amount); s.setFloatUniform("progress",0f); s.setFloatUniform("mode",0f); s.setFloatUniform("extent",1f)
         canvas.drawRect(0f,0f,view.width.toFloat(),view.height.toFloat(),paint)

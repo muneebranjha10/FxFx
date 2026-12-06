@@ -50,9 +50,10 @@ internal object WallpaperSource {
                     val which=if(lockId<0)WallpaperManager.FLAG_SYSTEM else WallpaperManager.FLAG_LOCK
                     val id=if(lockId<0)wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM)else lockId
                     if(epoch!=generation)return@execute
-                    if(id!=lastId){lastId=id;frame=null}
+                    if(id!=lastId){if(lastId!=-2)rendered=null;lastId=id;frame=null}
                     // Shared live wallpaper has no static image that can be matched safely.
-                    if(which==WallpaperManager.FLAG_SYSTEM && wm.wallpaperInfo!=null){frame=null;return@execute}
+                    val live=runCatching{wm.javaClass.getMethod("getWallpaperInfo",Int::class.javaPrimitiveType).invoke(wm,which)}.getOrNull()
+                    if(live!=null || (which==WallpaperManager.FLAG_SYSTEM && wm.wallpaperInfo!=null)){frame=null;rendered=null;return@execute}
                     if(frame!=null && frame?.which==which)return@execute
                     val user=(runCatching{Process.myUserHandle().javaClass.getMethod("getIdentifier").invoke(Process.myUserHandle()) as Int}.getOrNull()?:0)
                     val file=runCatching{wm.getWallpaperFile(which)?.use{BitmapFactory.decodeFileDescriptor(it.fileDescriptor)}}.getOrNull()
@@ -62,7 +63,9 @@ internal object WallpaperSource {
                     }.getOrNull()
                     if(epoch!=generation)return@execute
                     if(native!=null && !native.isRecycled){
-                        val crop=if(file!=null)runCatching{wm.javaClass.getMethod("semGetWallpaperCropHint",Int::class.javaPrimitiveType).invoke(wm,which) as? Rect}.getOrNull()?.takeIf{it.left>=0 && it.top>=0 && it.right<=native.width && it.bottom<=native.height && !it.isEmpty}else null
+                        // getWallpaperFile supplies the wallpaper service image, often already cropped.
+                        // Applying an original-image crop again can make the lens visibly misalign.
+                        val crop:Rect?=null
                         frame=Frame(native,crop,which)
                         FxModule.log("Automatic wallpaper loaded: ${native.width}x${native.height}, which=$which, crop=$crop")
                     }else FxModule.log("Wallpaper service did not supply current image; retain stock fingerprint")
