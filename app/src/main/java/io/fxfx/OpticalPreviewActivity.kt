@@ -41,7 +41,7 @@ class OpticalPreviewActivity:Activity(){
         override fun onDraw(canvas:Canvas){
             val b=texture?:return
             canvas.drawBitmap(b,0f,0f,null)
-            val r=width*0.100f;val x=width/2f;val y=height*0.49f
+            val r=width*0.098f;val x=width/2f;val y=height*0.49f
             effect.setFloatUniform("center",x,y);effect.setFloatUniform("radius",r)
             effect.setFloatUniform("time",((SystemClock.uptimeMillis()-start)%600000L)/1000f)
             effect.setFloatUniform("press",0f);effect.setFloatUniform("progress",0f);effect.setFloatUniform("mode",0f);effect.setFloatUniform("extent",1f)
