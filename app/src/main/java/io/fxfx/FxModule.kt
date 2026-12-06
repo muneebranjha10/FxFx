@@ -32,15 +32,15 @@ class FxModule : XposedModule() {
     override fun onPackageReady(param: PackageReadyParam) {
         if (!param.isFirstPackage || param.packageName !in SCOPES || (process!=null && process!=param.packageName)) return
         if (installed) return
-        installed=true; logger=this; log("FxFx v0.11 process=$process package=${param.packageName}")
+        installed=true; logger=this; log("FxFx v0.12 process=$process package=${param.packageName}")
         try {
             prefs=getRemotePreferences("fxfx")
-            reload(); prefs?.registerOnSharedPreferenceChangeListener(listener)
+            reload(); log("v0.12 preferences: enabled=$enabled ripple=$ripple"); prefs?.registerOnSharedPreferenceChangeListener(listener)
         } catch(t: Throwable) { log("Preferences unavailable; visual changes disabled",t) }
         try {
             if(param.packageName==BIO) installBio(param.classLoader) else installSystemUi(param.classLoader)
             WallpaperSource.setOnChanged { main.post { targets.keys.toList().forEach { targets[it]?.wallpaperChanged(); it.invalidate() } } }
-            main.post { app()?.let { registerWallpaperChanges(it) } }
+            main.post { app()?.let { registerWallpaperChanges(it); if(enabled) WallpaperSource.get(it,revision) } }
         } catch(t: Throwable) { log("Hook setup failed",t) }
     }
     private fun hook(method: Executable, block: (XposedInterface.Chain)->Any?) {
@@ -62,6 +62,7 @@ class FxModule : XposedModule() {
             val v=field(window,"mAnimationView") as? ImageView ?: return
             main.post {
                 registerWallpaperChanges(v.context)
+                if(enabled) WallpaperSource.get(v.context,revision)
                 if (!targets.containsKey(v)) { targets[v]=Lens(v); log("Samsung keyguard animation view discovered: ${v.width}x${v.height}") }
                 installActualIconDraw(v)
                 targets[v]?.install()
@@ -230,8 +231,8 @@ private class Lens(view:ImageView):View.OnAttachStateChangeListener {
         try{
             val bitmap=WallpaperSource.get(v.context,FxModule.revision)
             if(bitmap==null || bitmap.isRecycled){
-                if(!missing){missing=true;FxModule.log("v0.11 wallpaper unavailable; native draw preserved")}
-                v.postInvalidateDelayed(200);return false
+                if(!missing){missing=true;FxModule.log("v0.12 wallpaper unavailable; native draw preserved")}
+                v.postInvalidateDelayed(if(WallpaperSource.isLiveUnsupported()) 2000L else 200L);return false
             }
             val screen=v.context.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds?:return false
             v.getLocationOnScreen(pos)
@@ -252,10 +253,10 @@ private class Lens(view:ImageView):View.OnAttachStateChangeListener {
             s.setFloatUniform("time",((now-firstFrame)%600000L)/1000f);s.setFloatUniform("press",amount)
             s.setFloatUniform("progress",0f);s.setFloatUniform("mode",0f);s.setFloatUniform("extent",1f)
             canvas.drawRect(x-r,y-r,x+r,y+r,paint)
-            if(!reported){reported=true;FxModule.log("v0.11 atomic lens drawn: icon=${v.width}x${v.height}, position=${pos[0]},${pos[1]}, radius=$r, wallpaper=${bitmap.width}x${bitmap.height}")}
+            if(!reported){reported=true;FxModule.log("v0.12 atomic lens drawn: icon=${v.width}x${v.height}, position=${pos[0]},${pos[1]}, radius=$r, wallpaper=${bitmap.width}x${bitmap.height}")}
             v.postInvalidateOnAnimation()
             return true
-        }catch(t:Throwable){FxModule.log("v0.11 draw failed; native icon preserved; retry scheduled",t);disable();return false}
+        }catch(t:Throwable){FxModule.log("v0.12 draw failed; native icon preserved; retry scheduled",t);disable();return false}
     }
 }
 

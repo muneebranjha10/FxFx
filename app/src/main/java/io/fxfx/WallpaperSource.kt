@@ -26,18 +26,20 @@ internal object WallpaperSource {
     @Volatile private var generation=0L
     @Volatile private var lastId=-2
     @Volatile private var lastWhich=0
+    @Volatile private var unsupportedLive=false
+    fun isLiveUnsupported()=unsupportedLive
     @Volatile private var callback:(()->Unit)?=null
     private var lastRendererInput:java.lang.ref.WeakReference<Bitmap>?=null
     fun setOnChanged(action:()->Unit){callback=action}
     private fun notifyChanged(){runCatching{callback?.invoke()}}
     fun invalidate(){
-        synchronized(state){generation++;frame=null;rendered=null;lastRendererInput=null;attemptedAt=-60000L;lastId=-2;lastWhich=0}
-        FxModule.log("v0.11 wallpaper invalidated; fresh source requested")
+        synchronized(state){generation++;frame=null;rendered=null;lastRendererInput=null;attemptedAt=-60000L;lastId=-2;lastWhich=0;unsupportedLive=false}
+        FxModule.log("v0.12 wallpaper invalidated; fresh source requested")
         notifyChanged()
     }
     fun noteRendered(context:Context,which:Int,source:Bitmap){
         // Only a known lock wallpaper from the existing renderer.
-        if(which and WallpaperManager.FLAG_LOCK==0 || source.isRecycled)return
+        if(unsupportedLive || which and WallpaperManager.FLAG_LOCK==0 || source.isRecycled)return
         val epoch=generation
         val id=runCatching{WallpaperManager.getInstance(context).getWallpaperId(WallpaperManager.FLAG_LOCK)}.getOrDefault(-1)
         if(id<=0)return
@@ -55,7 +57,7 @@ internal object WallpaperSource {
     }
     fun get(context:Context,revision:Long):Bitmap?{
         val now=SystemClock.uptimeMillis()
-        val retry=if(frame==null && rendered==null) 650L else 1800L
+        val retry=if(unsupportedLive) 5000L else if(frame==null && rendered==null) 650L else 1800L
         if((revision!=lastRevision || now-attemptedAt>=retry) && loading.compareAndSet(false,true)){
             attemptedAt=now;lastRevision=revision
             val epoch=generation
@@ -74,16 +76,31 @@ internal object WallpaperSource {
                         if(id!=lastId || which!=lastWhich){
                             frame=null
                             if(rendered?.id!=id || rendered?.which!=which)rendered=null
-                            lastId=id;lastWhich=which;changed=true
+                            lastId=id;lastWhich=which;unsupportedLive=false;changed=true
                         }
                     }
                     if(changed)notifyChanged()
                     val live=runCatching{wm.javaClass.getMethod("getWallpaperInfo",Int::class.javaPrimitiveType).invoke(wm,which)}.getOrNull()
-                    if(live!=null || (which==WallpaperManager.FLAG_SYSTEM && wm.wallpaperInfo!=null)){
-                        synchronized(state){if(epoch==generation){frame=null;rendered=null}}
-                        if(changed)notifyChanged()
+                    // Samsung uses phone-display bit 4, including paired live
+                    // wallpaper type 7. Check the actual lock target even
+                    // when the ID is shared with the home screen.
+                    val samsungType=runCatching{
+                        (wm.javaClass.getMethod("semGetWallpaperType",Int::class.javaPrimitiveType).invoke(wm,WallpaperManager.FLAG_LOCK or 4) as? Number)?.toInt()
+                    }.getOrNull()
+                    if(live!=null || samsungType==7 || (which==WallpaperManager.FLAG_SYSTEM && wm.wallpaperInfo!=null)){
+                        var newlyUnsupported=false
+                        synchronized(state){
+                            if(epoch!=generation)return@execute
+                            newlyUnsupported=!unsupportedLive
+                            unsupportedLive=true;frame=null;rendered=null
+                        }
+                        if(newlyUnsupported){
+                            FxModule.log("v0.12 live/layered wallpaper unsupported: id=$id which=$which samsungType=$samsungType; native fingerprint retained")
+                            notifyChanged()
+                        }
                         return@execute
                     }
+                    synchronized(state){if(epoch!=generation)return@execute;unsupportedLive=false}
                     if(frame?.let{it.id==id && it.which==which && !it.bitmap.isRecycled}==true)return@execute
                     val user=runCatching{Process.myUserHandle().javaClass.getMethod("getIdentifier").invoke(Process.myUserHandle()) as Int}.getOrDefault(0)
                     // Samsung's phone-display flag may be required on some
@@ -113,14 +130,14 @@ internal object WallpaperSource {
                         // Isolate from the framework's mutable/recycled cache.
                         val safe=image.copy(Bitmap.Config.ARGB_8888,false)?:return@execute
                         synchronized(state){if(epoch!=generation)return@execute;frame=Frame(safe,which,id)}
-                        FxModule.log("v0.11 wallpaper ready: id=$id which=$which source=$source ${safe.width}x${safe.height}")
+                        FxModule.log("v0.12 wallpaper ready: id=$id which=$which source=$source ${safe.width}x${safe.height}")
                         notifyChanged()
-                    }else if(changed)FxModule.log("v0.11 no readable wallpaper yet: id=$id which=$which; retrying with stock icon")
+                    }else if(changed)FxModule.log("v0.12 no readable wallpaper yet: id=$id which=$which; retrying with stock icon")
                 }catch(t:Throwable){FxModule.log("Automatic wallpaper unavailable",t)}
                 finally{loading.set(false)}
             }
         }
-        return (rendered?.bitmap?:frame?.bitmap)?.takeUnless{it.isRecycled}
+        return if(unsupportedLive)null else (rendered?.bitmap?:frame?.bitmap)?.takeUnless{it.isRecycled}
     }
     fun texture(bitmap:Bitmap,w:Int,h:Int,x:Int,y:Int):BitmapShader{
         val scale=maxOf(w.toFloat()/bitmap.width,h.toFloat()/bitmap.height)

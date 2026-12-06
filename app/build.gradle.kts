@@ -2,7 +2,7 @@ plugins { id("com.android.application") }
 android {
     namespace = "io.fxfx"
     compileSdk { version = release(37) { minorApiLevel = 2 } }
-    defaultConfig { applicationId = "io.fxfx"; minSdk = 33; targetSdk = 36; versionCode = 11; versionName = "0.11.0-alpha" }
+    defaultConfig { applicationId = "io.fxfx"; minSdk = 33; targetSdk = 36; versionCode = 12; versionName = "0.12.0-alpha" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_11; targetCompatibility = JavaVersion.VERSION_11 }
 }
 dependencies {
